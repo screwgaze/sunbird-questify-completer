@@ -12,5 +12,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --check questify-completer.js
+      - run: node --check questify-completer.js && node --check larp.js
       - run: node test/harness.js questify-completer.js
+      - run: node test/larp.test.js larp.js

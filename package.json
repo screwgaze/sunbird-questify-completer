@@ -8,8 +8,8 @@
     "dev": "node server.js",
     "build": "node tools/make-index.js",
     "start": "node server.js",
-    "lint": "node --check questify-completer.js && node --check test/harness.js && node --check tools/make-index.js && node --check server.js",
-    "test": "node test/harness.js questify-completer.js",
+    "lint": "node --check questify-completer.js && node --check larp.js && node --check test/harness.js && node --check test/larp.test.js && node --check tools/make-index.js && node --check server.js",
+    "test": "node test/harness.js questify-completer.js && node test/larp.test.js larp.js",
     "index": "node tools/make-index.js"
   }
 }

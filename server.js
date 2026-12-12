@@ -11,10 +11,11 @@ const ROOT = __dirname;
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 const PLUGIN_PATH = path.join(ROOT, "questify-completer.js");
+const LARP_PATH = path.join(ROOT, "larp.js");
 const DIST_INDEX_PATH = path.join(ROOT, "dist", "external.json");
 
-function readPluginMeta() {
-  const source = fs.readFileSync(PLUGIN_PATH, "utf8");
+function readMetaFromFile(filePath) {
+  const source = fs.readFileSync(filePath, "utf8");
   const header = {};
   for (const raw of source.split("\n")) {
     const line = raw.trim();
@@ -30,14 +31,26 @@ function readPluginMeta() {
   return { header, sha256, bytes: Buffer.byteLength(source, "utf8"), source };
 }
 
+function readPluginMeta() {
+  return readMetaFromFile(PLUGIN_PATH);
+}
+
 function ensureIndex() {
-  const { header, sha256 } = readPluginMeta();
-  const index = [{
-    name: "questify-completer",
-    description: header.description || "",
-    warning: "Vibecoded and unofficial. Completing quests with a plugin can get your Discord account warned or banned.",
-    sha256,
-  }];
+  const questify = readMetaFromFile(PLUGIN_PATH);
+  const larp = readMetaFromFile(LARP_PATH);
+  const index = [
+    {
+      name: "questify-completer",
+      description: questify.header.description || "",
+      warning: "Vibecoded and unofficial. Completing quests with a plugin can get your Discord account warned or banned.",
+      sha256: questify.sha256,
+    },
+    {
+      name: "larp",
+      description: larp.header.description || "",
+      sha256: larp.sha256,
+    },
+  ];
   fs.mkdirSync(path.dirname(DIST_INDEX_PATH), { recursive: true });
   fs.writeFileSync(DIST_INDEX_PATH, JSON.stringify(index, null, 2) + "\n");
   return fs.readFileSync(DIST_INDEX_PATH, "utf8");
@@ -532,6 +545,7 @@ const INDEX_HTML = `<!doctype html>
     </div>
     <div class="links">
       <a href="/questify-completer.js" target="_blank">questify-completer.js</a>
+      <a href="/larp.js" target="_blank">larp.js</a>
       <a href="/dist/external.json" target="_blank">dist/external.json</a>
       <button id="btn-test" class="primary">Run All Tests</button>
     </div>
@@ -756,18 +770,34 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
       return res.end(fs.readFileSync(PLUGIN_PATH, "utf8"));
     }
+    if (req.method === "GET" && urlPath === "/larp.js") {
+      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
+      return res.end(fs.readFileSync(LARP_PATH, "utf8"));
+    }
     if (req.method === "GET" && urlPath === "/dist/external.json") {
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
       return res.end(ensureIndex());
     }
     if (req.method === "GET" && urlPath === "/api/info") {
       const { header, sha256, bytes } = readPluginMeta();
-      return sendJson(res, 200, { header, sha256, bytes });
+      const larp = readMetaFromFile(LARP_PATH);
+      return sendJson(res, 200, {
+        header,
+        sha256,
+        bytes,
+        plugins: {
+          "questify-completer": { header, sha256, bytes },
+          larp: { header: larp.header, sha256: larp.sha256, bytes: larp.bytes },
+        },
+      });
     }
     if (req.method === "POST" && urlPath === "/api/test") {
-      return execFile(process.execPath, [path.join(ROOT, "test", "harness.js"), path.join(ROOT, "questify-completer.js")], { cwd: ROOT, timeout: 15000 }, (err, stdout, stderr) => {
-        const output = [stdout, stderr].filter(Boolean).join("\n");
-        sendJson(res, 200, { ok: !err, code: err ? err.code ?? 1 : 0, output });
+      return execFile(process.execPath, [path.join(ROOT, "test", "harness.js"), path.join(ROOT, "questify-completer.js")], { cwd: ROOT, timeout: 15000 }, (err1, stdout1, stderr1) => {
+        execFile(process.execPath, [path.join(ROOT, "test", "larp.test.js"), path.join(ROOT, "larp.js")], { cwd: ROOT, timeout: 15000 }, (err2, stdout2, stderr2) => {
+          const output = [stdout1, stderr1, stdout2, stderr2].filter(Boolean).join("\n");
+          const err = err1 || err2;
+          sendJson(res, 200, { ok: !err, code: err ? err.code ?? 1 : 0, output });
+        });
       });
     }
     if (req.method === "GET" && urlPath === "/api/sandbox/state") {

@@ -1,189 +1,143 @@
-# Questify Completer for Sunbird
+# Sunbird Plugins — Questify Completer & Larp
 
 > [!WARNING]
-> **This plugin is vibecoded.** It was written with an AI model, tested against a fake
-> Discord server (not the real one), and has not been reviewed by the Sunbird or Equicord
-> developers. **Using it could get your Discord account warned or banned.** Discord has
-> been acting against accounts that complete quests with plugins and scripts since 2026.
-> Read the code, use an account you can afford to lose, and use it at your own risk.
+> **Unofficial Sunbird plugins.** Tested against a mock Sunbird `phoenix` runtime and fake
+> Discord servers, not endorsed by Discord, Sunbird, Equicord, or Illegalcord.
+> **Using quest automation could get your Discord account warned or banned.** Read the
+> code, use Questify Completer at your own risk, and keep **I understand the risk** off
+> until you're ready.
 
-Auto-completes Discord quests in [Sunbird](https://sunbird.tools/), the client mod for
-Discord's native Phoenix client, on **desktop and phones**. It started as a port of
-[Equicord's Questify](https://equicord.org/plugins/Questify) and covers video, game and
-activity quests, with a three-row Quests board (Orb totals, ETAs, claim, queue), a now-playing progress panel and a `/quests` command.
+Two [Sunbird](https://sunbird.tools/) plugins for **desktop and mobile (iOS & Android)** plus live auto-loaders so you never have to re-upload files when updates ship:
 
-Sunbird's bundled `questify` plugin only notifies you about quests and hides them. This one
-finishes them. The two can run side by side.
-
-## Install
-
-You need Sunbird installed first ([sunbird.tools](https://sunbird.tools/)). Then pick one:
-
-**A. Add this repo as a plugin repository (gets updates).**
-In Discord, open **Settings → Sunbird**, add a plugin repository, and enter:
-
-```
-pyoid/sunbird-questify-completer
-```
-
-Sunbird reads the latest release's `external.json`, checks the download's SHA-256, and
-updates the plugin from here when a new release comes out.
-
-**B. Install from a link.**
-In **Settings → Sunbird**, install a plugin from a URL and paste:
-
-```
-https://raw.githubusercontent.com/pyoid/sunbird-questify-completer/main/questify-completer.js
-```
-
-**C. Install from a file.**
-Download `questify-completer.js` from the
-[latest release](https://github.com/pyoid/sunbird-questify-completer/releases/latest), then
-in **Settings → Sunbird** install a plugin from a file and pick it.
-
-**Then:**
-1. Turn **Questify Completer** on and open its page.
-2. Turn on **I understand the risk**. Until you do, it only watches.
-3. Pick your **Quest types**. Only video is on by default.
-4. Open Discord's Quests page, or press the **Quests** button.
-
-It asks for two permissions, which the plugin page lists:
-- `discord`: quest API calls, made as you through the client's own session.
-- `http`: only for activity-achievement quests (see below). It only ever fetches
-  `https://<numeric app id>.discordsays.com/.proxy/acf/…`, checked before every request.
-
-Updating from a copy that asked for fewer permissions? Sunbird refuses that kind of update,
-so remove the old plugin and install again.
-
-## What it completes
-
-| Quest | How | Default |
+| Plugin | File | What it does |
 |---|---|---|
-| Watch video (desktop / mobile) | `video-progress`, never ahead of the real time since you accepted | on |
-| Play a game (desktop, Xbox, PlayStation) | heartbeats as the quest's game. Discord may reject these from a modded client | off |
-| Play an activity | heartbeats anchored to one of your real DMs | off |
-| Activity achievement | reports progress to the activity's own server (below) | off |
-| Stream | **not automated.** Discord checks for a real Go Live with a viewer, so no plugin can fake it | — |
+| **Questify Completer** | `questify-completer.js` | Auto-completes Discord Video, PC/Console Game, and Activity quests with a Quests board, mobile sheet UI, inline Settings controls, Orb totals, ETAs, and `/quests`. |
+| **Larp** | `larp.js` | Client-side Discord profile customizer & importer (username, display name, bio, pronouns, avatar, banner, theme colors, Nitro/Boost tenure, official/custom badges, decorations, effects, connections, presets, and `/larp`). |
+| **Questify Auto-Loader** | `questify-autoload.js` | Install once — automatically loads the latest `questify-completer.js` from the website (with GitHub + offline cache fallback) on every launch. |
+| **Larp Auto-Loader** | `larp-autoload.js` | Install once — automatically loads the latest `larp.js` from the website (with GitHub + offline cache fallback) on every launch. |
 
-Quests run one at a time, soonest-expiring first. Discord's rate limits are respected,
-including the lockout on accepting quests, which is remembered across restarts. Everything
-stops at once if you lock the plugin, turn it off, or switch accounts, so nothing goes out
-as the wrong account.
+---
 
-### Activity achievements
+## Install (No Re-Uploading Needed)
 
-Discord lets an activity's own server report quest progress. For these quests the plugin:
+You need Sunbird installed first ([sunbird.tools](https://sunbird.tools/)). Pick whichever method works best for your device:
 
-1. notes which apps you've already authorized,
-2. authorizes the activity's app on your account (`identify applications.entitlements`),
-3. gets a proxy ticket (age-gated or delisted activities stop here, with a message),
-4. signs in to `<app id>.discordsays.com` and reports the quest target,
-5. **removes the authorization again**, unless you had authorized that app before. This
-   still runs after a failure or Stop, and never after an account switch. If it can't, you
-   get a notification pointing to Settings → Authorized Apps.
+### Option A — Live Auto-Loaders (Recommended: Install Once)
 
-Equicord needs a native Electron module for step 4, because Discord's desktop page blocks
-`discordsays.com`. Sunbird's `fetch` is native, so it works directly, phones included.
+Install a bootstrap loader from URL in **Settings → Sunbird → Plugins → Install from URL** and it will automatically pull the latest code from your website (or GitHub + offline cache fallback) every time Discord starts:
 
-## The Quests board
+- **Questify Completer (Auto-Loader):**
+  ```
+  https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-autoload.js
+  ```
+- **Larp (Auto-Loader):**
+  ```
+  https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/larp-autoload.js
+  ```
 
-Open it from the **Quests button in the chat header**, a notification, the plugin's settings,
-or `/quests board`. It's laid out in three rows, in this order:
+Each auto-loader also adds an in-Settings **Auto-load script URL** field and a **Reload latest from website** button so you can hot-reload updates without restarting Discord.
+
+### Option B — Add as a Sunbird Plugin Repository
+
+In **Settings → Sunbird → Plugin Repositories**, add either your live website index or GitHub repository:
 
 ```
-🔮 1,000 Orbs up for grabs
-🎁 1 to claim   ·   ⚡ 2 in the queue   ·   ✋ 1 needs you
-⏱️ Everything queued is done in about 3m
-[Refresh] [Stop all]
-
-🎁  READY TO CLAIM  ·  1           300 Orbs waiting for you
-   ✅ Finished one        🔮 300 Orbs                                [Claim]
-
-⚡  QUEUE  ·  2                     700 Orbs on the way
-   ▶️ Video A             🔮 500 Orbs · 🎬 Video · ⏰ ends in 23h 59m
-                          ▰▱▱▱▱▱▱▱▱▱▱▱  5% · 1m 59s left            [Stop] [Skip]
-   ⏳ Video B             🔮 200 Orbs · 🎬 Video · ends in 1d 23h
-                          Up next · ~1m 3s                          [Stop] [Skip]
-
-✋  NEEDS YOU  ·  1
-   • Stream it  —  stream quest: Go Live with someone watching
+https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/external.json
 ```
 
-- **Ready to claim:** finished quests and what they pay, with **Claim** or **Claim all**.
-- **Queue:** what's running and what's next, with the reward, type, deadline, a progress bar
-  or place in line, and time left. **Start / Stop / Retry / Accept & start / Skip** per quest.
-- **Needs you:** quests the plugin can't do, each with the reason in plain words: stream
-  quests, types you've turned off, filtered rewards, ones you skipped (with **Unskip**).
+or:
 
-The header totals the Orbs you'd get from everything claimable and queued (the Nitro figure
-if your account is boosted), the time until everything queued is done, and the Orbs you've
-claimed with the plugin so far.
+```
+screwgaze/sunbird-questify-completer
+```
 
-**Claiming and captchas.** Pressing Claim closes the board until the claim settles, so
-nothing covers anything Discord shows. If Discord asks for a captcha, the plugin doesn't try
-to answer it: the board stays closed, you're told to claim that quest on Discord's own Quests
-page, and the reason stays on its card.
+Sunbird reads `external.json`, verifies each plugin's SHA-256, and lets you install or update `questify-completer`, `larp`, `questify-autoload`, and `larp-autoload` in-app.
 
-Discord's own quest tiles and DM-list rows can't be given buttons: Phoenix only lets plugins
-hide those rows, not add to them. So the board lives behind the chat header button.
+### Option C — Direct Script URL or File
 
-**Now-playing panel (desktop).** While a quest runs, a panel above your account shows it
-with a real progress bar, its reward and what's queued, plus Board and Stop buttons. It's gone
-when nothing runs.
+Install directly from GitHub (`main` branch) or the website:
 
-**`/quests`** `board`, `status`, `run`, `stop`, `claim`, `start <quest>`, `skip <quest>`,
-`unskip <quest>`.
+- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/questify-completer.js`
+- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/larp.js`
 
-## Settings
+Or download from [releases](https://github.com/screwgaze/sunbird-questify-completer/releases/latest) and install from a local file in **Settings → Sunbird**.
 
-| Setting | Default | |
+---
+
+## Plugin 1: Questify Completer (`questify-completer.js`)
+
+Sunbird's bundled `questify` only notifies about quests and hides them. This plugin finishes them (ported from Equicord's Questify and adapted for Phoenix on iOS, Android, and Desktop).
+
+### Getting Started
+1. Turn **Questify Completer** on and open its settings.
+2. Flip **I understand the risk** on (or tap **Complete uncompleted quests now** right below it).
+3. Open the board from the **Quests** button in the chat header, from Settings (**Open Quests board**), or by running `/quests board` in any chat.
+
+### What It Completes
+
+| Quest Type | How it runs | Mobile (iOS / Android) |
 |---|---|---|
-| I understand the risk | off | Master switch. Turning it off stops everything. |
-| Auto-complete | on | Off means manual: press Start on the board. |
-| Auto-accept quests | off | Also accept quests you haven't. Waits out Discord's lockout. |
-| Quest types | Video | Video / Games / Activities. |
-| Rewards | all | Orbs, collectibles, in-game items, codes, Nitro trials. |
-| Video pace | Real-time | Catch up only speeds up quests you accepted a while ago. |
-| Claim rewards automatically | off | A captcha means you claim it yourself, and you're told. |
-| Check for new quests every | 30 min | 0 = only when you open the Quests page. |
-| Quests button in the chat header | on | Green while a quest runs, gold when there's something to claim. |
-| Now-playing panel (desktop) | on | Progress bar above your account, only while a quest runs. |
-| Notifications | on | Finishes and failures. Tapping one opens the board. |
+| **Watch Video** (`WATCH_VIDEO`, `WATCH_VIDEO_ON_MOBILE`) | Sends timed `/video-progress` updates, capped so progress never exceeds real elapsed time since acceptance | Native (`video-progress`) |
+| **PC Games** (`PLAY_ON_DESKTOP`, `PLAY_ON_DESKTOP_V2`) | Sends `/heartbeat` with `application_id`, Windows Electron desktop `User-Agent` & `X-Super-Properties`, plus resolved or synthesized `executable_path` | Desktop Electron header spoofing + 401 retry fallback |
+| **Console Games** (`PLAY_ON_XBOX`, `PLAY_ON_PLAYSTATION`) | Starts tracking via `/console/start` and polls `/quests/@me` cleanly without spamming desktop heartbeats | Native `/console/start` |
+| **Play Activity** (`PLAY_ACTIVITY`) | Anchors heartbeats to one of your real DM or voice channels (`call:` / `guild:`) | Supported |
+| **Activity Achievement** (`ACHIEVEMENT_IN_ACTIVITY`) | Authorizes the activity briefly, acquires a proxy ticket, submits achievement progress to `<app>.discordsays.com/.proxy/acf/quest/progress`, and removes the temporary OAuth grant afterward | Native `phoenix.fetch` (age-gated activities stop cleanly) |
+| **Stream** (`STREAM_ON_DESKTOP`) | Not automated (Discord requires a real Go Live stream with a viewer); clearly listed in **Needs you** | Shown in **Needs you** |
 
-## Tests
+### Queue Priority & Mobile Experience
+- Partially completed quests (highest completion ratio first) are prioritized before fresh quests, which then run soonest-expiring first.
+- Tapping **Complete uncompleted quests now** in Settings unlocks if needed, scans `/quests/@me`, automatically enables paused Games / Activities categories when waiting quests exist, and queues uncompleted quests right away.
+- On **iOS** and inside **mobile Settings** (where Sunbird has no root page navigator), Questify skips `openPage` cleanly and uses native interactive multi-page sheets (`showSheet` / `choose`), while also updating the live inline status notice at the top of Settings when overlay sheets aren't up yet.
+
+### `/quests` Commands & Permissions
+- **Commands:** `/quests board`, `/quests status`, `/quests run`, `/quests stop`, `/quests claim`, `/quests start <quest>`, `/quests skip <quest>`, `/quests unskip <quest>`.
+- **Permissions:** `discord`, `http` (activity calls are restricted strictly to `https://<numeric app id>.discordsays.com/.proxy/acf/...`, plus user-triggered auto-loader URLs when using `questify-autoload.js`).
+
+---
+
+## Plugin 2: Larp (`larp.js`)
+
+Client-side profile preview customizer and profile importer inspired by Illegalcord's [LarpCord](https://github.com/ImHisako/Illegalcord/blob/main/src/illegalcordplugins/LarpCord/index.tsx), built on Sunbird's `phoenix` runtime.
+
+### Features
+- **Local Identity & Appearance:** Customize username, display name, bio, pronouns, avatar hash/URL, banner hash/URL, primary & secondary theme colors, fake server nicknames, creation date preview, and masked local email/phone display.
+- **Badges & Collectibles:** Toggle Nitro tenure tiers (0–72 months), Server Boost tenure tiers (1–24 months), all official Discord public-flag badges, custom badges (Quest Completed, Orbs Apprentice, Old Username with custom tooltip, Gifting Level badges), Avatar Decorations, Profile Effects (resolved via `/collectibles-products/<sku>`), and custom HTTPS profile connections.
+- **Profile Importer & Presets:**
+  - Import any user's public profile via **Import last viewed** / **Import User ID** in Settings, via profile tabs, context menus / message actions (where supported by platform), or `/larp import @user`.
+  - Save, list, load, and delete multiple named presets per account. All changes remain isolated per Discord account ID and revert cleanly on disable or unload.
+- **Mobile Sheet Editor:** On iOS and inside mobile Settings, Larp uses a multi-step native sheet editor (toggle Larp, Nitro/Boost tiers, decorations, effects, quick badges, presets, and one-tap import) without triggering `open_page: no active navigator`.
+
+### `/larp` Commands & Permissions
+- **Commands:** `/larp board`, `/larp status`, `/larp toggle`, `/larp set <field> <value>`, `/larp badge <badge> [enabled]`, `/larp connect <platform|clear> [name] [url]`, `/larp import <user>`, `/larp preset <list|save|load|delete> [name]`, `/larp reset`.
+- **Permissions:** `gateway`, `discord`, `http`.
+
+---
+
+## Local Dashboard, Tests & Releasing
 
 ```bash
-node test/harness.js questify-completer.js
+npm run build   # writes dist/external.json with SHA-256 hashes for all 4 plugins
+npm run lint    # syntax-checks all plugins, autoloaders, tests, and server
+npm test        # runs both test/harness.js and test/larp.test.js
+npm start       # runs the dashboard, mock Sunbird quest sandbox & plugin CDN on port 3000
 ```
 
-The harness runs the plugin against a mock Sunbird runtime, a fake quest server, a fake
-activity backend and a fake clock: 30 scenarios covering the plugin header (parsed the way
-Sunbird reads it), pacing against a simulated "too fast" check, queue order, game
-heartbeats, the activity flow and its cleanup, the board's rows, Orb totals and ETAs,
-claiming (including captchas), the header button, the now-playing panel, mobile, stop,
-unload, account switches and rate limits. CI runs it on
-every push. The fake servers model Discord's rules as other completers document them, so a
-pass means the logic does what it's meant to, not that Discord will accept it.
-
-## Releasing
-
-Bump `@version` in `questify-completer.js`, then:
+When publishing a new release on GitHub:
 
 ```bash
-node tools/make-index.js        # writes dist/external.json with the plugin's SHA-256
-gh release create vX.Y.Z questify-completer.js dist/external.json --title "vX.Y.Z"
+npm run build
+gh release create vX.Y.Z questify-completer.js larp.js questify-autoload.js larp-autoload.js dist/external.json --title "vX.Y.Z"
 ```
+
+---
 
 ## Credits
 
-- [Equicord's Questify](https://github.com/EtorixDev/questify) by Etorix, the original this ports.
-- [aamiaa's quest completer](https://gist.github.com/aamiaa/204cd9d42013ded9faf646fae7f89fbb)
-  and [nyxxbit/discord-quest-completer](https://github.com/nyxxbit/discord-quest-completer),
-  whose write-ups document how each quest type is validated.
-- [Sunbird](https://github.com/sunbird-tools/sunbird) for the plugin runtime.
-
-Not affiliated with Discord, Sunbird or Equicord.
+- [Equicord's Questify](https://github.com/EtorixDev/questify) by Etorix
+- [ImHisako/Illegalcord LarpCord](https://github.com/ImHisako/Illegalcord/blob/main/src/illegalcordplugins/LarpCord/index.tsx)
+- [aamiaa's quest completer](https://gist.github.com/aamiaa/204cd9d42013ded9faf646fae7f89fbb) and [nyxxbit/discord-quest-completer](https://github.com/nyxxbit/discord-quest-completer)
+- [Sunbird](https://github.com/sunbird-tools/sunbird)
 
 ## License
 
-[GPL-3.0-or-later](LICENSE), like the Vencord/Equicord plugins it's based on.
+[GPL-3.0-or-later](LICENSE)

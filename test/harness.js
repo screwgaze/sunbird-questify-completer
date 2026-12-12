@@ -9,7 +9,7 @@ const PLUGIN = fs.readFileSync(process.argv[2], "utf8");
 const T0 = Date.parse("2026-12-11T12:00:00Z");
 const iso = ms => new Date(ms).toISOString();
 
-function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, publicApps = {}, consoleOffline = false, consoleHints = [], requireElectronOnHeartbeat = false, requireSuperPropsOnHeartbeat = false, forceHeartbeat401 = false, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, silentNullOpenPage = false, sheetChoice = -1 }) {
+function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, publicApps = {}, consoleOffline = false, consoleHints = [], requireElectronOnHeartbeat = false, requireSuperPropsOnHeartbeat = false, forceHeartbeat401 = false, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, silentNullOpenPage = false, failShowSheet = false, sheetChoice = -1 }) {
   let now = T0;
   const timers = [];
   const log = [];
@@ -17,6 +17,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   const fetches = [];
   const notes = [];
   const sheets = [];
+  const chooses = [];
   const storage = new Map();
   const buttons = { serverList: [], header: [], panels: [] };
   let page = null;
@@ -195,7 +196,12 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         schema = s;
         const o = {};
         for (const k of Object.keys(s)) {
-          Object.defineProperty(o, k, { get: () => (k in overrides ? overrides[k] : s[k].default), set: v => { overrides[k] = v; }, enumerable: true });
+          const writable = s[k].type === "switch" || s[k].type === "select";
+          Object.defineProperty(o, k, {
+            get: () => (k in overrides ? overrides[k] : s[k].default),
+            ...(writable ? { set: v => { overrides[k] = v; } } : {}),
+            enumerable: true,
+          });
         }
         return o;
       },
@@ -231,8 +237,13 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         return handle;
       },
       showSheet: async opts => {
+        if (failShowSheet) throw new Error("this view isn't on screen yet");
         sheets.push(opts);
         return typeof sheetChoice === "function" ? sheetChoice(opts, sheets.length) : sheetChoice;
+      },
+      choose: async opts => {
+        chooses.push(opts);
+        return typeof sheetChoice === "function" ? sheetChoice(opts, chooses.length) : sheetChoice;
       },
     },
     commands: { register: c => { command = c; return () => {}; }, list: () => [] },
@@ -254,7 +265,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
 
   return {
-    phoenix, server, requests, fetches, log, notes, sheets, storage, overrides, buttons, grantList,
+    phoenix, server, requests, fetches, log, notes, sheets, chooses, storage, overrides, buttons, grantList,
     get now() { return now; },
     get page() { return page; },
     get openPageCalls() { return openPageCalls; },
@@ -953,6 +964,60 @@ const SUNBIRD_PERMISSIONS = ["gateway", "rewrite", "gateway-send", "discord", "d
     await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
     assert.ok(st(w, "1").completed_at);
     assert.ok(/retail game/.test(await w.cmd("status")));
+  });
+
+  await test("uncompleted partial-progress quests are prioritized ahead of fresh earlier-expiring quests", async () => {
+    const freshSoon = quest("1", { enrolledAgo: 0, target: 60, expiresIn: 3600e3, name: "Fresh Soon" });
+    const partialLater = quest("2", { task: "PLAY_ON_DESKTOP", enrolledAgo: 0, target: 900, expiresIn: 5 * 86400e3, name: "Capcom Partial", app: "90090" });
+    partialLater.user_status.progress = { PLAY_ON_DESKTOP: { value: 822 } };
+    const w = makeWorld({
+      platform: "ios",
+      quests: [freshSoon, partialLater],
+      settings: { ...ON, types: ["video", "play"] },
+      requireElectronOnHeartbeat: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at && st(w, "2").completed_at, 3600e3);
+    const work = posts(w, /video-progress|heartbeat/).map(r => r.path.split("/")[2]);
+    assert.strictEqual(work[0], "2", "partially completed quest ran first before fresh quest");
+    assert.ok(st(w, "1").completed_at && st(w, "2").completed_at);
+  });
+
+  await test("iOS sheet fallback (showSheet -> choose), non-blocking re-open, pagination, and runUncompleted button", async () => {
+    const many = Array.from({ length: 10 }, (_, i) =>
+      quest(String(i + 1), {
+        task: i === 0 ? "PLAY_ON_DESKTOP" : "WATCH_VIDEO_ON_MOBILE",
+        target: 60,
+        enrolledAgo: 0,
+        app: i === 0 ? "90091" : undefined,
+        name: `Mobile Quest ${i + 1}`,
+      })
+    );
+    many[0].user_status.progress = { PLAY_ON_DESKTOP: { value: 45 } };
+    let taps = 0;
+    const w = makeWorld({
+      platform: "ios",
+      quests: many,
+      settings: { unlocked: false, autoComplete: false },
+      failShowSheet: true,
+      requireElectronOnHeartbeat: true,
+      sheetChoice: opts => {
+        taps++;
+        if (taps === 1) return opts.options.findIndex(o => o.startsWith("Next quests"));
+        if (taps === 2) return opts.options.indexOf("← Previous quests");
+        return -1;
+      },
+    });
+    await w.clientFetchesQuests();
+    w.pressSetting("board");
+    await w.advance(100);
+    assert.ok(w.chooses.length >= 3, "fell back to ui.choose and paginated cleanly");
+
+    // Pressing Complete uncompleted quests now unlocks, scans, enables/completes uncompleted quests
+    w.setting("autoComplete", true);
+    w.pressSetting("runUncompleted");
+    await w.advanceUntil(() => st(w, "2").completed_at, 3600e3);
+    assert.ok(st(w, "2").completed_at, "runUncompleted completed uncompleted video quests");
   });
 
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");

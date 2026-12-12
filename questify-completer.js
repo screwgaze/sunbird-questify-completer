@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.3.0
+// @version 3.4.0
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.3.0";
+const VERSION = "3.4.0";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -47,7 +47,7 @@ const S = phoenix.settings.define({
     title: "I understand the risk",
     description: "While this is off the plugin only watches.",
     default: false,
-    onChange(on) { if (on) scan("settings"); else stopAll("locked"); },
+    onChange(on) { runtimeUnlocked = !!on; if (on) scan("settings"); else stopAll("locked"); },
   },
   autoComplete: {
     type: "switch",
@@ -135,6 +135,14 @@ const S = phoenix.settings.define({
     default: true,
   },
   board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
+  runUncompleted: { type: "button", title: "Complete uncompleted quests now", onPress() { runUncompletedNow(); } },
+  ...(MOBILE ? {
+    mobileTip: {
+      type: "notice",
+      title: "Mobile Quests board tip",
+      description: "If Settings covers the sheet on iOS, tap the Quests icon in the chat header or run /quests board.",
+    },
+  } : {}),
 });
 
 // --- Task types -----------------------------------------------------------
@@ -209,6 +217,7 @@ let suspendedFlag = false;
 let globalRateLimitUntil = 0;
 let forceDesktopUA = MOBILE;
 let useDesktopSuperProps = false;
+let runtimeUnlocked = false;
 const appExeCache = new Map(); // appId -> executable_path | null
 const entries = new Map(); // quest id -> what we know and are doing
 const latest = new Map();  // quest id -> newest quest object from Discord
@@ -234,10 +243,24 @@ const status = q => q?.user_status ?? null;
 const expiry = q => Date.parse(q?.config?.expires_at ?? "") || Infinity;
 const rewardList = q => q?.config?.rewards_config?.rewards ?? [];
 const key = k => `${k}:${uid ?? "anon"}`;
-const enabled = kind => (S.types ?? []).includes(kind);
+const isUnlocked = () => !!(S.unlocked || runtimeUnlocked);
+function extraTypes() {
+  try {
+    const saved = phoenix.storage.get(key("extraTypes"));
+    return Array.isArray(saved) ? saved : [];
+  } catch { return []; }
+}
+const enabled = kind => (S.types ?? []).includes(kind) || extraTypes().includes(kind);
 const isActive = e => e?.state === "running" || e?.state === "queued";
 const num = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const isSuspended = () => suspendedFlag || Date.now() < suspendedUntil;
+
+function unlockPlugin() {
+  runtimeUnlocked = true;
+  try { S.unlocked = true; } catch {}
+  if (latest.size) reingest();
+  scan("unlock");
+}
 
 /** Orbs a quest pays this account: summed over every reward entry, the boosted figure for Nitro. */
 function orbsOf(q) {
@@ -318,7 +341,7 @@ class Stopped extends Error {}
 class Permanent extends Error {}
 
 function live(e) {
-  return !e.cancelled && e.gen === generation && e.uid === uid && S.unlocked;
+  return !e.cancelled && e.gen === generation && e.uid === uid && isUnlocked();
 }
 
 async function nap(ms, e) {
@@ -867,10 +890,28 @@ async function run(e) {
 
 // --- Queue ------------------------------------------------------------------
 
+function completionRatio(e) {
+  return e?.target > 0 ? Math.min(1, Math.max(0, (e.done || 0) / e.target)) : 0;
+}
+
+function compareQueuePriority(aId, bId) {
+  const a = entries.get(aId), b = entries.get(bId);
+  const aPartial = (a?.done ?? 0) > 0 ? 1 : 0;
+  const bPartial = (b?.done ?? 0) > 0 ? 1 : 0;
+  if (aPartial !== bPartial) return bPartial - aPartial;
+  if (aPartial && bPartial) {
+    const pctDiff = completionRatio(b) - completionRatio(a);
+    if (Math.abs(pctDiff) > 1e-6) return pctDiff;
+    const etaDiff = (a ? estimate(a) : Infinity) - (b ? estimate(b) : Infinity);
+    if (Math.abs(etaDiff) > 1) return etaDiff;
+  }
+  return expiry(latest.get(aId)) - expiry(latest.get(bId));
+}
+
 function pump() {
-  if (!S.unlocked || busy || isSuspended()) return;
+  if (!isUnlocked() || busy || isSuspended()) return;
   queue = queue.filter(id => entries.get(id)?.state === "queued");
-  queue.sort((a, b) => expiry(latest.get(a)) - expiry(latest.get(b)));
+  queue.sort(compareQueuePriority);
   const id = queue.shift();
   if (id) run(entries.get(id));
 }
@@ -902,7 +943,7 @@ function skipReason(q, picked, manual) {
   return null;
 }
 
-const RETRY_FAILED_AFTER = 60 * 60 * 1000;
+const RETRY_FAILED_AFTER = 10 * 60 * 1000;
 
 /** Takes quests from Discord and queues what should run. */
 function ingest(quests, { manual = false } = {}) {
@@ -949,13 +990,13 @@ function ingest(quests, { manual = false } = {}) {
     };
     entries.set(q.id, e);
 
-    if (reason?.code === "completed" && S.unlocked && S.claim && !e.claimTried) {
+    if (reason?.code === "completed" && isUnlocked() && S.claim && !e.claimTried) {
       e.claimTried = true;
       claim(q, e).catch(() => {});
       continue;
     }
-    if (!reason && S.unlocked && (S.autoComplete || manual)) queue.push(q.id);
-    else if (!reason) { e.state = "skipped"; e.reason = "start"; e.error = S.unlocked ? "ready to start" : "locked"; }
+    if (!reason && isUnlocked() && (S.autoComplete || manual)) queue.push(q.id);
+    else if (!reason) { e.state = "skipped"; e.reason = "start"; e.error = isUnlocked() ? "ready to start" : "locked"; }
   }
   pump();
   refreshButtons(true);
@@ -964,7 +1005,7 @@ function ingest(quests, { manual = false } = {}) {
 function reingest() { if (latest.size) ingest([...latest.values()]); }
 
 async function scan(source, manual = false) {
-  if (!S.unlocked) return false;
+  if (!isUnlocked()) return false;
   try {
     const res = await phoenix.discord.get("/quests/@me");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1013,13 +1054,56 @@ function stopAll(why) {
 
 /** A Start press: run this quest now even with auto-complete off. */
 function start(id) {
-  if (!S.unlocked) { ui.toast("Turn on “I understand the risk” first"); return; }
+  if (!isUnlocked()) { ui.toast("Turn on “I understand the risk” first"); return; }
   const q = latest.get(id);
   if (!q) return;
   if (ignored().includes(id)) setIgnored(ignored().filter(x => x !== id));
   ingest([q], { manual: true });
   const e = entries.get(id);
   if (e?.state === "skipped") ui.toast(`${e.name}: ${e.error}`);
+}
+
+function resumableUncompleted({ includeUnaccepted = false } = {}) {
+  const { todo, needs } = byColumn();
+  const list = [
+    ...todo.filter(e => !isActive(e)),
+    ...(includeUnaccepted ? needs.filter(e => e.reason === "notAccepted") : []),
+  ];
+  list.sort((a, b) => compareQueuePriority(a.id, b.id));
+  return list;
+}
+
+function completeAll({ includeUnaccepted = false } = {}) {
+  if (!isUnlocked()) { ui.toast("Turn on “I understand the risk” first"); return 0; }
+  const targets = resumableUncompleted({ includeUnaccepted });
+  if (!targets.length) return 0;
+  for (const e of targets) {
+    const q = latest.get(e.id);
+    if (!q) continue;
+    if (ignored().includes(e.id)) setIgnored(ignored().filter(x => x !== e.id));
+    ingest([q], { manual: true });
+  }
+  return targets.length;
+}
+
+async function runUncompletedNow() {
+  if (!isUnlocked()) {
+    unlockPlugin();
+    ui.toast("Unlocked — checking for uncompleted quests…");
+  }
+  await scan("settings", true);
+  const { todo, needs } = byColumn();
+  const unacceptedCount = needs.filter(e => e.reason === "notAccepted").length;
+  const queued = completeAll({ includeUnaccepted: false });
+  if (queued > 0 || todo.some(isActive)) {
+    const top = current() ?? todo[0];
+    ui.toast(top ? `Prioritizing ${top.name} (${pct(top)}%)` : `Queued ${queued} uncompleted quest${queued === 1 ? "" : "s"}`);
+  } else if (unacceptedCount > 0) {
+    const accepted = completeAll({ includeUnaccepted: true });
+    ui.toast(accepted ? `Accepted & queued ${accepted} quest${accepted === 1 ? "" : "s"}` : "No eligible quests to run");
+  } else {
+    ui.toast("No uncompleted quests ready to run right now");
+  }
 }
 
 function skip(id) {
@@ -1064,7 +1148,7 @@ function byColumn() {
     else needs.push(e);
   }
   const rank = { running: 0, queued: 1, waiting: 2, stopped: 3, skipped: 4, failed: 5 };
-  todo.sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || expiry(latest.get(a.id)) - expiry(latest.get(b.id)));
+  todo.sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || compareQueuePriority(a.id, b.id));
   claim.sort((a, b) => orbsOf(latest.get(b.id)) - orbsOf(latest.get(a.id)));
   return { claim, todo, needs };
 }
@@ -1164,7 +1248,13 @@ const act = fn => () => { const r = fn(); if (r?.then) r.then(redraw); else redr
 
 function enableType(kind) {
   const cur = Array.isArray(S.types) ? S.types : [];
-  if (!cur.includes(kind)) S.types = [...cur, kind];
+  if (!cur.includes(kind)) {
+    try { S.types = [...cur, kind]; } catch {}
+  }
+  const extra = extraTypes();
+  if (!extra.includes(kind)) {
+    try { phoenix.storage.set(key("extraTypes"), [...extra, kind]); } catch {}
+  }
   reingest();
 }
 
@@ -1180,25 +1270,27 @@ function boardSections() {
   const lines = [];
   const counts = [`🎁 ${toClaim.length} to claim`, `⚡ ${todo.length} in the queue`, `✋ ${needs.length} need${needs.length === 1 ? "s" : ""} you`];
   lines.push(counts.join("   ·   "));
-  if (!S.unlocked) lines.push("🔒 Locked: turn on “I understand the risk” in the plugin's settings");
+  if (!isUnlocked()) lines.push("🔒 Locked: turn on “I understand the risk” in the plugin's settings");
   else if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `⛔ Quest access suspended for ${fmt((suspendedUntil - Date.now()) / 1000)}` : "⛔ Quest access is suspended on this account");
   else if (!S.autoComplete) lines.push("✋ Manual mode: press Start on a quest");
   else if (eta) lines.push(`⏱️ Everything queued is done in about ${fmt(eta)}`);
   if (Date.now() < blockedUntil) lines.push(`⏳ Discord locked accepting quests for ${fmt((blockedUntil - Date.now()) / 1000)}`);
   if (st.orbs) lines.push(`🏆 ${num(st.orbs)} Orbs claimed with this plugin so far`);
   const grabs = claimOrbs + todoOrbs;
+  const resumable = todo.filter(e => !isActive(e));
   out.push({ type: "text", title: grabs ? `🔮 ${num(grabs)} Orbs up for grabs` : "Your quests", text: lines.join("\n") });
   out.push({
     type: "buttons",
     buttons: [
       ...(toClaim.length > 1 ? [{ label: `Claim all (${toClaim.length})`, onPress: () => claimFromBoard(readyToClaim()) }] : []),
       { label: "Refresh", onPress: act(() => scan("board")) },
+      ...(isUnlocked() && resumable.length ? [{ label: `Complete uncompleted (${resumable.length})`, onPress: act(() => completeAll()) }] : []),
       ...(todo.some(isActive) ? [{ label: "Stop all", danger: true, onPress: act(() => stopAll("board")) }] : []),
     ],
   });
 
   if (!entries.size) {
-    out.push({ type: "text", title: "Nothing here yet", text: S.unlocked ? "Open Discord's Quests page, or press Refresh." : "Turn on “I understand the risk”, then press Refresh." });
+    out.push({ type: "text", title: "Nothing here yet", text: isUnlocked() ? "Open Discord's Quests page, or press Refresh." : "Turn on “I understand the risk”, then press Refresh." });
     return out;
   }
 
@@ -1240,7 +1332,7 @@ function boardSections() {
     if (unskips.length) {
       out.push({ type: "buttons", buttons: unskips.map(e => ({ label: `Unskip ${e.name.length > 22 ? e.name.slice(0, 21) + "…" : e.name}`, onPress: act(() => unskip(e.id)) })) });
     }
-    if (S.unlocked) {
+    if (isUnlocked()) {
       const offKinds = [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))].filter(k => TYPE_SETTING[k]);
       if (offKinds.length) {
         out.push({
@@ -1253,13 +1345,81 @@ function boardSections() {
   return out;
 }
 
-let sheetOpen = false;
+let sheetSeq = 0;
 
 function shortLabel(s, max = 38) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-async function openQuestSheet(id, depth = 0) {
+function mobileSheetText() {
+  const { claim: toClaim, todo, needs } = byColumn();
+  const eta = etaAll(todo);
+  const grabs = [...toClaim, ...todo].reduce((s, e) => s + orbsOf(latest.get(e.id)), 0);
+  const lines = [
+    grabs ? `🔮 ${num(grabs)} Orbs up for grabs${eta ? ` · ~${fmt(eta)} left` : ""}` : "Quests Board",
+    `🎁 ${toClaim.length} to claim · ⚡ ${todo.length} queued · ✋ ${needs.length} need you`,
+  ];
+  if (!isUnlocked()) lines.push("🔒 Locked: tap Unlock below to start completing quests.");
+  if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `⛔ Quest access suspended (${fmt((suspendedUntil - Date.now()) / 1000)})` : "⛔ Quest access is suspended");
+  if (Date.now() < blockedUntil) lines.push(`⏳ Accepting quests locked (${fmt((blockedUntil - Date.now()) / 1000)})`);
+
+  if (toClaim.length) {
+    lines.push("");
+    lines.push(`🎁 Ready to claim (${toClaim.length}):`);
+    for (const e of toClaim.slice(0, 3)) lines.push(`• ${e.name} ${rewardLine(latest.get(e.id))}`);
+    if (toClaim.length > 3) lines.push(`…and ${toClaim.length - 3} more`);
+  }
+  if (todo.length) {
+    lines.push("");
+    lines.push(`⚡ Queue (${todo.length}):`);
+    for (const e of todo.slice(0, 4)) {
+      const extra = e.state === "running"
+        ? `${bar(e, 10)} ${pct(e)}%${e.eta != null ? `, ${fmt(e.eta)} left` : ""}`
+        : e.done > 0 ? `${pct(e)}% (${fmt(estimate(e))} left)`
+        : e.state === "failed" ? `failed: ${e.error}`
+        : e.state === "queued" ? `~${fmt(estimate(e))}`
+        : e.error ?? e.state;
+      lines.push(`${CARD_ICON[e.state] ?? "•"} ${e.name} — ${extra}`);
+    }
+    if (todo.length > 4) lines.push(`…and ${todo.length - 4} more`);
+  }
+  if (needs.length) {
+    lines.push("");
+    lines.push(`✋ Needs you (${needs.length}):`);
+    for (const e of needs.slice(0, 3)) lines.push(`• ${e.name} (${e.error ?? "manual"})`);
+    if (needs.length > 3) lines.push(`…and ${needs.length - 3} more`);
+  }
+  if (!entries.size) {
+    lines.push("");
+    lines.push(isUnlocked() ? "No quests cached yet — tap Refresh or open Discord's Quests tab." : "Tap Unlock below, then Refresh.");
+  }
+  return lines.join("\n");
+}
+
+async function presentSheet({ title, text, options }) {
+  if (typeof ui.showSheet === "function") {
+    try {
+      return await ui.showSheet({ title, text, options });
+    } catch (err) {
+      log.warn(TAG, "showSheet failed, trying choose", String(err));
+    }
+  }
+  if (typeof ui.choose === "function") {
+    try {
+      return await ui.choose({ title, message: text, options });
+    } catch (err) {
+      log.warn(TAG, "choose with message failed, trying compact choose", String(err));
+      try {
+        return await ui.choose({ title, options });
+      } catch (err2) {
+        log.warn(TAG, "choose failed", String(err2));
+      }
+    }
+  }
+  throw new Error("no sheet UI available on this screen");
+}
+
+async function openQuestSheet(id, depth = 0, offset = 0, seq = sheetSeq) {
   const e = entries.get(id);
   const q = latest.get(id);
   if (!e || !q) return false;
@@ -1284,79 +1444,105 @@ async function openQuestSheet(id, depth = 0) {
   else if (!claimable && e.reason !== "claimed" && e.reason !== "expired") actions.push({ label: "Skip", run: () => { skip(e.id); ui.toast(`Skipped ${e.name}`); } });
   actions.push({ label: "← Back to Quests", back: true });
 
-  const choice = await ui.showSheet({
+  const choice = await presentSheet({
     title: shortLabel(e.name, 42),
     text: detail,
     options: actions.map(a => a.label),
   });
+  if (seq !== sheetSeq) return false;
   if (typeof choice !== "number" || choice < 0 || !actions[choice]) return false;
-  if (actions[choice].back) return depth < 4 ? openMobileSheet(depth + 1) : false;
+  if (actions[choice].back) return depth < 6 ? openMobileSheet(depth + 1, offset, seq) : false;
   await actions[choice].run();
   return true;
 }
 
-async function openMobileSheet(depth = 0) {
-  if (depth === 0 && sheetOpen) return;
-  sheetOpen = true;
-  try {
-    if (depth === 0 && S.unlocked && !entries.size) await scan("sheet");
-    const { claim: toClaim, todo, needs } = byColumn();
-    const actions = [];
-    if (!S.unlocked) {
-      actions.push({
-        label: "Unlock plugin (I understand the risk)",
-        reopen: true,
-        run: () => { S.unlocked = true; scan("sheet"); ui.toast("Questify unlocked"); },
-      });
-    }
-    if (toClaim.length > 1) actions.push({ label: `Claim all (${toClaim.length})`, run: () => claimFromBoard(readyToClaim()) });
-    else if (toClaim.length === 1) actions.push({ label: `Claim ${shortLabel(toClaim[0].name, 26)}`, run: () => claimFromBoard(readyToClaim()) });
-    actions.push({ label: "Refresh", reopen: true, run: () => scan("sheet") });
-    if (todo.some(isActive)) actions.push({ label: "Stop all", run: () => { stopAll("sheet"); ui.toast("Stopped all quests"); } });
-    else if (S.unlocked && todo.length) actions.push({ label: "Start next quest", run: () => start(todo[0].id) });
-    if (S.unlocked) {
-      for (const k of [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))]) {
-        if (TYPE_SETTING[k]) actions.push({ label: `Enable ${TYPE_SETTING[k]}`, reopen: true, run: () => { enableType(k); ui.toast(`Enabled ${TYPE_SETTING[k]}`); } });
-      }
-    }
+const SHEET_PAGE_SIZE = 8;
 
-    const inspectable = [...toClaim, ...todo, ...needs.filter(e => ["notAccepted", "start", "ignored"].includes(e.reason))].slice(0, 12);
-    for (const e of inspectable) {
-      const prefix = CARD_ICON[e.state] ?? (toClaim.includes(e) ? "✅" : "•");
-      const tail = e.state === "running" ? `${pct(e)}%` : toClaim.includes(e) ? "claim" : e.reason === "notAccepted" ? "accept" : e.reason === "ignored" ? "skipped" : e.state;
-      actions.push({ label: `${prefix} ${shortLabel(e.name, 28)} (${tail})`, inspect: e.id });
+async function openMobileSheet(depth = 0, offset = 0, seq = null) {
+  if (depth === 0) {
+    seq = ++sheetSeq;
+    if (isUnlocked() && !entries.size) {
+      scan("sheet").catch(() => {});
     }
-
-    const choice = await ui.showSheet({
-      title: "Quests",
-      text: statusText().replace(/\*\*|-# |`/g, ""),
-      options: actions.map(a => a.label),
+  }
+  const { claim: toClaim, todo, needs } = byColumn();
+  const actions = [];
+  if (!isUnlocked()) {
+    actions.push({
+      label: "Unlock plugin (I understand the risk)",
+      reopen: true,
+      run: () => { unlockPlugin(); ui.toast("Questify unlocked"); },
     });
-    if (typeof choice !== "number" || choice < 0 || !actions[choice]) return;
-    const picked = actions[choice];
-    if (picked.inspect) {
-      sheetOpen = false;
-      await openQuestSheet(picked.inspect, depth + 1);
-      return;
+  }
+  if (toClaim.length > 1) actions.push({ label: `Claim all (${toClaim.length})`, run: () => claimFromBoard(readyToClaim()) });
+  else if (toClaim.length === 1) actions.push({ label: `Claim ${shortLabel(toClaim[0].name, 26)}`, run: () => claimFromBoard(readyToClaim()) });
+  actions.push({ label: "Refresh", reopen: true, run: () => scan("sheet") });
+  const resumable = todo.filter(e => !isActive(e));
+  if (isUnlocked() && resumable.length > 1) {
+    actions.push({ label: `Complete uncompleted (${resumable.length})`, run: () => { const n = completeAll(); ui.toast(`Queued ${n} quests`); } });
+  }
+  if (todo.some(isActive)) actions.push({ label: "Stop all", run: () => { stopAll("sheet"); ui.toast("Stopped all quests"); } });
+  else if (isUnlocked() && todo.length) actions.push({ label: "Start next quest", run: () => start(todo[0].id) });
+  if (isUnlocked()) {
+    for (const k of [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))]) {
+      if (TYPE_SETTING[k]) actions.push({ label: `Enable ${TYPE_SETTING[k]}`, reopen: true, run: () => { enableType(k); ui.toast(`Enabled ${TYPE_SETTING[k]}`); } });
     }
-    await picked.run();
-    if (picked.reopen && depth < 4) {
-      sheetOpen = false;
-      await openMobileSheet(depth + 1);
+    const unaccepted = needs.filter(e => e.reason === "notAccepted");
+    if (unaccepted.length) {
+      actions.push({ label: `Accept & complete all (${unaccepted.length})`, run: () => { const n = completeAll({ includeUnaccepted: true }); ui.toast(`Queued ${n} quests`); } });
     }
-  } finally {
-    sheetOpen = false;
+  }
+
+  const allInspectable = [...toClaim, ...todo, ...needs.filter(e => ["notAccepted", "start", "ignored"].includes(e.reason))];
+  const safeOffset = offset >= allInspectable.length ? 0 : Math.max(0, offset);
+  const pageItems = allInspectable.slice(safeOffset, safeOffset + SHEET_PAGE_SIZE);
+  for (const e of pageItems) {
+    const prefix = CARD_ICON[e.state] ?? (toClaim.includes(e) ? "✅" : "•");
+    const tail = e.state === "running" || e.done > 0 ? `${pct(e)}%` : toClaim.includes(e) ? "claim" : e.reason === "notAccepted" ? "accept" : e.reason === "ignored" ? "skipped" : e.state;
+    actions.push({ label: `${prefix} ${shortLabel(e.name, 28)} (${tail})`, inspect: e.id });
+  }
+  if (safeOffset > 0) actions.push({ label: "← Previous quests", nextOffset: Math.max(0, safeOffset - SHEET_PAGE_SIZE) });
+  if (safeOffset + SHEET_PAGE_SIZE < allInspectable.length) actions.push({ label: `Next quests (${allInspectable.length - safeOffset - SHEET_PAGE_SIZE} more) →`, nextOffset: safeOffset + SHEET_PAGE_SIZE });
+
+  const choice = await presentSheet({
+    title: "Quests",
+    text: mobileSheetText(),
+    options: actions.map(a => a.label),
+  });
+  if (seq !== sheetSeq) return;
+  if (typeof choice !== "number" || choice < 0 || !actions[choice]) return;
+  const picked = actions[choice];
+  if (picked.nextOffset != null) {
+    if (depth < 8) await openMobileSheet(depth + 1, picked.nextOffset, seq);
+    return;
+  }
+  if (picked.inspect) {
+    await openQuestSheet(picked.inspect, depth + 1, safeOffset, seq);
+    return;
+  }
+  await picked.run();
+  if (picked.reopen && depth < 6 && seq === sheetSeq) {
+    await openMobileSheet(depth + 1, safeOffset, seq);
   }
 }
 
 function openBoard(from = "board") {
   try { page?.close(); } catch {}
   page = null;
-  // On iOS and inside mobile Settings (rendered inside a sheet), Sunbird has no
-  // active navigator and ui.openPage logs "no active navigator" without throwing.
-  // Use ui.showSheet directly there so the board always opens.
+  // On iOS and inside mobile Settings (rendered inside a modal/sheet), Sunbird
+  // has no active root navigator and ui.openPage logs "no active navigator".
+  // Open the native sheet immediately without blocking or deadlocking.
   if (phoenix.platform === "ios" || (MOBILE && from === "settings")) {
-    openMobileSheet().catch(() => {});
+    openMobileSheet().catch(err => {
+      log.warn(TAG, "openMobileSheet failed", String(err));
+      if (from !== "settings" && typeof ui.openPage === "function") {
+        try {
+          page = ui.openPage({ title: "Quests", sections: boardSections() });
+          if (page) return;
+        } catch {}
+      }
+      ui.toast("Couldn't open Quests sheet here — tap Quests in chat or run /quests status");
+    });
     return;
   }
   try {
@@ -1365,7 +1551,10 @@ function openBoard(from = "board") {
   } catch (err) {
     log.warn(TAG, "openPage unavailable, showing a sheet", String(err));
     page = null;
-    openMobileSheet().catch(() => {});
+    openMobileSheet().catch(err2 => {
+      log.warn(TAG, "openMobileSheet fallback failed", String(err2));
+      ui.toast("Couldn't open Quests board — try /quests status");
+    });
   }
 }
 function redraw() { if (page) openBoard("redraw"); }
@@ -1377,7 +1566,7 @@ function statusText() {
   const eta = etaAll(todo);
   const grabs = [...toClaim, ...todo].reduce((s, e) => s + orbsOf(latest.get(e.id)), 0);
   const lines = [`**Quests**${grabs ? ` — 🔮 ${num(grabs)} Orbs up for grabs` : ""}${eta ? `, done in ~${fmt(eta)}` : ""}`];
-  if (!S.unlocked) lines.push("-# Locked: turn on “I understand the risk” in the plugin's settings");
+  if (!isUnlocked()) lines.push("-# Locked: turn on “I understand the risk” in the plugin's settings");
   if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `-# Quest access suspended for ${fmt((suspendedUntil - Date.now()) / 1000)}` : "-# Quest access is suspended on this account");
   if (Date.now() < blockedUntil) lines.push(`-# Accepting quests locked for ${fmt((blockedUntil - Date.now()) / 1000)}`);
   if (toClaim.length) {
@@ -1433,7 +1622,7 @@ phoenix.commands.register({
     switch (sub) {
       case "board": case "panel": openBoard("command"); return;
       case "run": {
-        if (!S.unlocked) return void ctx.reply("Locked. Turn on “I understand the risk” in the plugin's settings first.");
+        if (!isUnlocked()) return void ctx.reply("Locked. Turn on “I understand the risk” in the plugin's settings first.");
         const ok = await scan("command", true);
         return void ctx.reply(ok ? statusText() : "Couldn't reach Discord's quest list. Open the Quests page once, then try again.");
       }
@@ -1499,6 +1688,7 @@ function resetForAccount(newUid) {
   appExeCache.clear();
   forceDesktopUA = MOBILE;
   useDesktopSuperProps = false;
+  runtimeUnlocked = false;
   busy = false;
   uid = newUid;
   blockedUntil = Number(phoenix.storage.get(key("blockedUntil"))) || 0;
@@ -1519,6 +1709,7 @@ try {
 
 phoenix.onUnload(() => {
   generation++;
+  sheetSeq++;
   stopAll("unload");
   try { headerHandle?.(); } catch {}
   try { panelHandle?.(); } catch {}
@@ -1529,7 +1720,7 @@ async function background(gen) {
   await phoenix.sleep(20000); // let the client make its own first request
   while (gen === generation) {
     const mins = Number(S.scanEvery) || 0;
-    if (mins > 0 && S.unlocked) await scan("background");
+    if (mins > 0 && isUnlocked()) await scan("background");
     let wait = Math.max(1, mins > 0 ? mins : 5) * 60000;
     while (wait > 0 && gen === generation) {
       const slice = Math.min(wait, 60000);

@@ -123,6 +123,17 @@ function createSampleQuests() {
       },
       user_status: { enrolled_at: iso(T0), progress: {} },
     },
+    {
+      id: "q_partial_1",
+      config: {
+        expires_at: iso(T0 + 6 * 86400e3),
+        application: { id: "90006", name: "Partial Video" },
+        messages: { quest_name: "Uncompleted Trailer (80%)" },
+        rewards_config: { platforms: [0], rewards: [{ type: 4, orb_quantity: 700, premium_orb_quantity: 840, messages: { name: "700 Orbs" } }] },
+        task_config_v2: { tasks: { WATCH_VIDEO_ON_MOBILE: { type: "WATCH_VIDEO_ON_MOBILE", target: 60 } } },
+      },
+      user_status: { enrolled_at: iso(T0 - 120e3), progress: { WATCH_VIDEO_ON_MOBILE: { value: 48 } } },
+    },
   ];
 }
 
@@ -258,9 +269,10 @@ function createSandbox(platform = "android") {
         schema = s;
         const o = {};
         for (const k of Object.keys(s)) {
+          const writable = s[k].type === "switch" || s[k].type === "select";
           Object.defineProperty(o, k, {
             get: () => (k in overrides ? overrides[k] : s[k].default),
-            set: v => { overrides[k] = v; },
+            ...(writable ? { set: v => { overrides[k] = v; } } : {}),
             enumerable: true,
           });
         }
@@ -302,6 +314,9 @@ function createSandbox(platform = "android") {
       },
       showSheet: opts => new Promise(resolve => {
         activeSheet = { opts, resolve };
+      }),
+      choose: opts => new Promise(resolve => {
+        activeSheet = { opts: { title: opts.title, text: opts.message || "", options: opts.options || [] }, resolve };
       }),
     },
     commands: { register: c => { command = c; return () => {}; }, list: () => [] },

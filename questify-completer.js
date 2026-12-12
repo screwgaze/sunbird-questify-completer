@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.2.0
+// @version 3.3.0
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.2.0";
+const VERSION = "3.3.0";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -67,12 +67,12 @@ const S = phoenix.settings.define({
     type: "multiselect",
     title: "Quest types",
     description:
-      "Video is the reliable one. Games send heartbeats Discord may reject from a modded client. " +
+      "Video is the most reliable. Games send desktop-compatible heartbeats on mobile/PC and start linked console quests. " +
       "Activity achievements briefly authorize the activity's app on your account and remove that again afterwards. " +
       "Stream quests need a real Go Live with a viewer, so they are left to you.",
     options: [
       { value: "video", label: "Video" },
-      { value: "play", label: "Games (desktop and console)" },
+      { value: "play", label: "Games (PC & console)" },
       { value: "activity", label: "Activities" },
     ],
     default: ["video"],
@@ -134,7 +134,7 @@ const S = phoenix.settings.define({
     description: "When a quest finishes or fails. Tapping one opens the Quests board.",
     default: true,
   },
-  board: { type: "button", title: "Open Quests board", onPress() { openBoard(); } },
+  board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
 });
 
 // --- Task types -----------------------------------------------------------
@@ -145,16 +145,58 @@ const KINDS = {
   PLAY_ACTIVITY: "activity",
   ACHIEVEMENT_IN_ACTIVITY: "activity",
   PLAY_ON_DESKTOP: "play",
+  PLAY_ON_DESKTOP_V2: "play",
   PLAY_ON_XBOX: "play",
   PLAY_ON_PLAYSTATION: "play",
   STREAM_ON_DESKTOP: "stream",
 };
 const ORDER = [
   ...(MOBILE ? ["WATCH_VIDEO_ON_MOBILE", "WATCH_VIDEO"] : ["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"]),
-  "PLAY_ACTIVITY", "ACHIEVEMENT_IN_ACTIVITY", "PLAY_ON_DESKTOP", "PLAY_ON_XBOX", "PLAY_ON_PLAYSTATION", "STREAM_ON_DESKTOP",
+  "PLAY_ACTIVITY", "ACHIEVEMENT_IN_ACTIVITY", "PLAY_ON_DESKTOP", "PLAY_ON_DESKTOP_V2", "PLAY_ON_XBOX", "PLAY_ON_PLAYSTATION", "STREAM_ON_DESKTOP",
 ];
 const KIND_LABEL = { video: "🎬 Video", play: "🎮 Game", activity: "🕹️ Activity", stream: "📡 Stream", unsupported: "❓ Other" };
 const TYPE_SETTING = { video: "Video", play: "Games", activity: "Activities" };
+
+// Discord's /quests/{id}/heartbeat endpoint rejects non-Electron User-Agents
+// (including mobile clients) with HTTP 401 Unauthorized. Sunbird lets plugins
+// override request headers per call via init.headers while keeping session auth.
+const DESKTOP_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9255 Chrome/134.0.6998.205 Electron/35.3.0 Safari/537.36";
+
+function toBase64(str) {
+  if (typeof btoa === "function") {
+    try { return btoa(unescape(encodeURIComponent(str))); } catch {}
+  }
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes = [];
+  for (let i = 0; i < str.length; i++) {
+    let code = str.charCodeAt(i);
+    if (code < 0x80) bytes.push(code);
+    else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+    else bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += chars[(n >> 18) & 63] + chars[(n >> 12) & 63] + (i + 1 < bytes.length ? chars[(n >> 6) & 63] : "=") + (i + 2 < bytes.length ? chars[n & 63] : "=");
+  }
+  return out;
+}
+
+const DESKTOP_SUPER_PROPS = toBase64(JSON.stringify({
+  os: "Windows",
+  browser: "Discord Client",
+  release_channel: "stable",
+  client_version: "1.0.9255",
+  os_version: "10.0.22631",
+  os_arch: "x64",
+  app_arch: "x64",
+  system_locale: "en-US",
+  has_client_mods: false,
+  client_build_number: 515241,
+  native_build_number: 59482,
+}));
 
 // --- State ----------------------------------------------------------------
 
@@ -165,6 +207,9 @@ let blockedUntil = 0; // quest-accept lockout, ms since epoch
 let suspendedUntil = 0; // quest-access suspension, ms since epoch
 let suspendedFlag = false;
 let globalRateLimitUntil = 0;
+let forceDesktopUA = MOBILE;
+let useDesktopSuperProps = false;
+const appExeCache = new Map(); // appId -> executable_path | null
 const entries = new Map(); // quest id -> what we know and are doing
 const latest = new Map();  // quest id -> newest quest object from Discord
 let queue = [];
@@ -215,16 +260,17 @@ function rewardLine(q) {
   return other ? `🎁 ${other}` : "";
 }
 
-/** The task to drive: the first one we're allowed to, else the first one at all (for the reason). */
-function pickTask(q) {
+/** The task to drive: the first one we're allowed to (skipping failedTasks), else the first one at all. */
+function pickTask(q, skipTasks = null) {
   const tasks = tasksOf(q);
-  const present = ORDER.filter(n => tasks[n] && typeof tasks[n].target === "number" && tasks[n].target > 0);
+  const blocked = skipTasks instanceof Set ? skipTasks : new Set(skipTasks ?? []);
+  const present = ORDER.filter(n => !blocked.has(n) && tasks[n] && typeof tasks[n].target === "number" && tasks[n].target > 0);
   const us = status(q);
   const enabledTasks = present.filter(n => enabled(KINDS[n]));
   const inProgress = enabledTasks.find(n => progressOf(us, n) > 0);
   const name = inProgress ?? enabledTasks[0] ?? present[0];
   if (name) return { name, kind: KINDS[name], target: tasks[name].target };
-  const any = Object.keys(tasks)[0];
+  const any = Object.keys(tasks).find(k => !blocked.has(k));
   return any ? { name: any, kind: "unsupported", target: tasks[any]?.target ?? 0 } : null;
 }
 
@@ -261,7 +307,7 @@ function bump(field, by = 1) { const s = stats(); s[field] = (s[field] ?? 0) + b
 
 function say(title, body) {
   if (!S.notifications) return;
-  try { ui.notify({ title, body, durationMs: 6000, onPress: openBoard }); }
+  try { ui.notify({ title, body, durationMs: 6000, onPress: () => openBoard("notify") }); }
   catch { ui.toast(body ? `${title}: ${body}` : title); }
 }
 
@@ -312,17 +358,18 @@ class HttpError extends Error {
  * A Discord API call with retries. 429s wait out `retry_after`; 5xx and network
  * errors back off; other 4xx fail at once (retrying a 400 only looks worse).
  */
-async function api(method, path, body, e, { attempts = 5, onRateLimit } = {}) {
+async function api(method, path, body, e, { attempts = 5, onRateLimit, headers } = {}) {
   let delay = 2000;
   for (let i = 1; ; i++) {
     if (e && !live(e)) throw new Stopped();
     const globalWait = globalRateLimitUntil - Date.now();
     if (globalWait > 0) await nap(Math.min(globalWait, 600000), e);
+    const init = headers ? { headers } : undefined;
     let res;
     try {
-      res = method === "GET" ? await phoenix.discord.get(path)
-        : method === "DELETE" ? await phoenix.discord.delete(path)
-        : await phoenix.discord.post(path, body ?? {});
+      res = method === "GET" ? await phoenix.discord.get(path, init)
+        : method === "DELETE" ? await phoenix.discord.delete(path, init)
+        : await phoenix.discord.post(path, body ?? {}, init);
     } catch (err) {
       if (i >= attempts) throw err;
       log.warn(TAG, `network error on ${path}, retry ${i}/${attempts - 1}`, String(err));
@@ -419,7 +466,7 @@ async function claimFromBoard(quests) {
   const orbs = quests.filter((q, i) => results[i] === "ok").reduce((s, q) => s + orbsOf(q), 0);
   if (ok === quests.length) {
     ui.toast(orbs ? `Claimed ${num(orbs)} Orbs` : ok > 1 ? `Claimed ${ok} quests` : "Claimed");
-    openBoard();
+    openBoard("claim");
   } else if (captcha) {
     say("Claim on Discord's Quests page", `${captcha === 1 ? "Discord wants a captcha for this one" : `Discord wants a captcha for ${captcha} of them`}${ok ? `. Claimed ${ok}` : ""}. Open Quests in the DM list and press Claim there.`);
   } else {
@@ -470,6 +517,77 @@ async function runVideo(q, e) {
   e.done = e.target;
 }
 
+function pickExecutablePath(executables, appName) {
+  const cleanName = String(appName || "Game").replace(/[^\w\s-]/g, "").trim() || "Game";
+  const loose = v => String(v || "").replace(/[^a-z0-9]/gi, "").toLowerCase();
+  const win32 = (Array.isArray(executables) ? executables : [])
+    .filter(x => x?.os === "win32" && typeof x.name === "string" && x.name.length > 0)
+    .map(x => x.name.replace(">", "").replace(/\\/g, "/"));
+  if (!win32.length) return null;
+  const rank = n => [
+    /(^|[-_./ ])test([-_. ]|\.exe$)/i.test(n) ? "1" : "0",
+    /launcher/i.test(n) ? "1" : "0",
+    n.includes("/") ? "1" : "0",
+    n,
+  ].join("");
+  const chosen = win32.slice().sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0))[0];
+  const parts = chosen.split("/").filter(Boolean);
+  const dirs = parts.slice(0, -1);
+  const alreadyRooted = dirs.length > 0 && loose(dirs[0]) === loose(cleanName);
+  const rel = (alreadyRooted ? parts : [cleanName, ...parts]).join("\\");
+  return `C:\\Program Files\\${rel}`;
+}
+
+async function resolveExecutablePath(appId, fallbackName, e) {
+  if (!appId) return null;
+  if (appExeCache.has(appId)) return appExeCache.get(appId);
+  try {
+    const apps = await api("GET", `/applications/public?application_ids=${encodeURIComponent(appId)}`, null, e, { attempts: 1 });
+    const app = Array.isArray(apps) ? apps[0] : null;
+    const exePath = pickExecutablePath(app?.executables, app?.name ?? fallbackName);
+    appExeCache.set(appId, exePath);
+    return exePath;
+  } catch (err) {
+    if (err instanceof Stopped) throw err;
+    appExeCache.set(appId, null);
+    return null;
+  }
+}
+
+function heartbeatHeaders() {
+  if (!forceDesktopUA && !useDesktopSuperProps) return undefined;
+  return {
+    ...(forceDesktopUA ? { "User-Agent": DESKTOP_UA } : {}),
+    ...(useDesktopSuperProps ? { "X-Super-Properties": DESKTOP_SUPER_PROPS } : {}),
+  };
+}
+
+async function sendHeartbeat(questId, payload, e) {
+  try {
+    return await post(`/quests/${questId}/heartbeat`, payload, e, { headers: heartbeatHeaders() });
+  } catch (err) {
+    if (err instanceof Stopped) throw err;
+    if (err?.status === 401 && (!forceDesktopUA || !useDesktopSuperProps)) {
+      forceDesktopUA = true;
+      useDesktopSuperProps = true;
+      log.info(TAG, "retrying quest heartbeat with desktop Electron headers after HTTP 401");
+      try {
+        return await post(`/quests/${questId}/heartbeat`, payload, e, { headers: heartbeatHeaders() });
+      } catch (err2) {
+        if (err2 instanceof Stopped) throw err2;
+        if (err2?.status === 401) {
+          throw new Permanent("Discord rejected game heartbeat (HTTP 401): host network layer may override desktop User-Agent");
+        }
+        throw err2;
+      }
+    }
+    if (err?.status === 401) {
+      throw new Permanent("Discord rejected game heartbeat (HTTP 401): host network layer may override desktop User-Agent");
+    }
+    throw err;
+  }
+}
+
 // Games and PLAY_ACTIVITY: Discord adds up the time between heartbeats, so keep
 // a steady ~20s rhythm, then send a terminal heartbeat.
 async function runHeartbeat(q, e, extra) {
@@ -481,7 +599,7 @@ async function runHeartbeat(q, e, extra) {
 
   while (!us?.completed_at) {
     if (Date.now() - started > maxMs) throw new Error("quest heartbeat timed out");
-    const r = await post(`/quests/${q.id}/heartbeat`, { ...extra, terminal: false }, e);
+    const r = await sendHeartbeat(q.id, { ...extra, terminal: false }, e);
     us = r?.user_status ?? r ?? us;
     beats++;
     const nextDone = Math.max(e.done, progressOf(us, e.task));
@@ -493,7 +611,7 @@ async function runHeartbeat(q, e, extra) {
       if (stalledBeats >= 6) {
         throw new Permanent(
           e.kind === "play"
-            ? "Discord credited no progress (this game quest may require the official desktop/console client)"
+            ? "Discord credited no progress (this game quest may require the official desktop client)"
             : "Discord credited no progress for this activity"
         );
       }
@@ -503,7 +621,50 @@ async function runHeartbeat(q, e, extra) {
     if (us?.completed_at || e.done >= e.target) break;
     await nap(rand(18000, 24000), e);
   }
-  await post(`/quests/${q.id}/heartbeat`, { ...extra, terminal: true }, e);
+  await sendHeartbeat(q.id, { ...extra, terminal: true }, e);
+  e.done = e.target;
+}
+
+// Console quests (PLAY_ON_XBOX / PLAY_ON_PLAYSTATION): Discord starts tracking
+// on the user's linked console via /console/start instead of /heartbeat.
+async function runConsole(q, e) {
+  const res = await post(`/quests/${q.id}/console/start`, {}, e, { attempts: 2 });
+  if (res?.started === false) {
+    const hint = res?.error_hints?.[0] ?? res?.error_hints_v2?.[0]?.message;
+    throw new Permanent(hint || `linked ${e.task === "PLAY_ON_XBOX" ? "Xbox" : "PlayStation"} account is not playing this game`);
+  }
+  let us = res?.quest_user_status ?? status(q);
+  let polls = 0;
+  let stalled = 0;
+  const maxMs = Math.max(25 * 60 * 1000, (e.target - e.done + 300) * 1000);
+  const started = Date.now();
+  try {
+    while (!us?.completed_at && e.done < e.target) {
+      if (Date.now() - started > maxMs) throw new Error("console quest timed out");
+      await nap(rand(18000, 24000), e);
+      const data = await api("GET", "/quests/@me", null, e, { attempts: 3 });
+      const fresh = Array.isArray(data?.quests) ? data.quests.find(x => x?.id === q.id) : null;
+      if (fresh) {
+        latest.set(q.id, fresh);
+        us = status(fresh) ?? us;
+      }
+      polls++;
+      const nextDone = Math.max(e.done, progressOf(us, e.task));
+      if (nextDone > e.done) {
+        stalled = 0;
+        e.done = nextDone;
+      } else if (polls >= 2 && !us?.completed_at) {
+        stalled++;
+        if (stalled >= 6) throw new Permanent("Console account credited no progress (ensure game is running on linked console)");
+      }
+      e.eta = Math.max(0, e.target - e.done);
+      refreshButtons();
+    }
+  } finally {
+    if (!us?.completed_at && e.cancelled) {
+      api("POST", `/quests/${q.id}/console/stop`, {}, null, { attempts: 1 }).catch(() => {});
+    }
+  }
   e.done = e.target;
 }
 
@@ -654,7 +815,11 @@ async function run(e) {
     log.info(TAG, `starting "${e.name}" via ${e.task}, ${e.done}/${e.target}`);
     const appId = appIdFor(q, e.task);
     if (e.kind === "video") await runVideo(q, e);
-    else if (e.kind === "play") await runHeartbeat(q, e, appId ? { application_id: appId } : {});
+    else if (e.task === "PLAY_ON_XBOX" || e.task === "PLAY_ON_PLAYSTATION") await runConsole(q, e);
+    else if (e.kind === "play") {
+      const exePath = await resolveExecutablePath(appId, e.name, e);
+      await runHeartbeat(q, e, { ...(appId ? { application_id: appId } : {}), ...(exePath ? { executable_path: exePath } : {}) });
+    }
     else if (e.task === "ACHIEVEMENT_IN_ACTIVITY") await runAchievement(q, e);
     else await runHeartbeat(q, e, { stream_key: await activityStreamKey(e), ...(appId ? { application_id: appId } : {}) });
 
@@ -670,12 +835,28 @@ async function run(e) {
     if (err instanceof Stopped) {
       if (e.state === "running") e.state = "stopped";
     } else {
-      e.state = "failed";
-      e.permanent = err instanceof Permanent;
-      e.failedAt = Date.now();
-      e.error = err?.message ?? String(err);
-      log.error(TAG, `"${e.name}" failed:`, e.error);
-      say("Quest failed", `${e.name}: ${e.error}`);
+      e.failedTasks ??= new Set();
+      e.failedTasks.add(e.task);
+      const isHard = err instanceof Permanent || (err?.status >= 400 && err?.status < 500 && err?.status !== 429);
+      const alt = isHard ? pickTask(q, e.failedTasks) : null;
+      if (alt && alt.kind !== "unsupported" && alt.kind !== "stream" && enabled(alt.kind)) {
+        log.warn(TAG, `"${e.name}" failed on ${e.task} (${err?.message}), switching to ${alt.name}`);
+        e.task = alt.name;
+        e.kind = alt.kind;
+        e.target = alt.target;
+        e.done = progressOf(status(q), alt.name);
+        e.state = "queued";
+        e.error = null;
+        e.permanent = false;
+        queue.unshift(e.id);
+      } else {
+        e.state = "failed";
+        e.permanent = err instanceof Permanent;
+        e.failedAt = Date.now();
+        e.error = err?.message ?? String(err);
+        log.error(TAG, `"${e.name}" failed:`, e.error);
+        say("Quest failed", `${e.name}: ${e.error}`);
+      }
     }
   } finally {
     busy = false;
@@ -744,7 +925,8 @@ function ingest(quests, { manual = false } = {}) {
       continue;
     }
 
-    const picked = pickTask(q);
+    const failedTasks = manual ? new Set() : (prev?.failedTasks ?? new Set());
+    const picked = pickTask(q, failedTasks);
     const reason = skipReason(q, picked, manual);
     const finished = reason?.code === "completed" || reason?.code === "claimed";
     const e = {
@@ -761,6 +943,7 @@ function ingest(quests, { manual = false } = {}) {
       state: finished ? "completed" : reason ? "skipped" : "queued",
       reason: reason?.code ?? null,
       error: finished ? null : reason?.text ?? null,
+      failedTasks,
       claimTried: prev?.claimTried ?? false,
       claimError: status(q)?.claimed_at ? null : prev?.claimError ?? null,
     };
@@ -904,7 +1087,7 @@ function mountButton() {
   headerHandle = null;
   if (!S.headerButton) return;
   try {
-    headerHandle = ui.addHeaderButton({ icon: ICON, label: "Quests", onPress: () => openBoard() });
+    headerHandle = ui.addHeaderButton({ icon: ICON, label: "Quests", onPress: () => openBoard("header") });
   } catch (err) { log.warn(TAG, "no header button on this build", String(err)); }
   refreshButtons(true);
 }
@@ -941,7 +1124,7 @@ function paintNowPlaying(force = false) {
       end: r.eta != null ? `-${clock(r.eta)}` : timed ? clock(r.target) : "",
     },
     buttons: [
-      { label: "Board", onPress: () => openBoard() },
+      { label: "Board", onPress: () => openBoard("panel") },
       { label: "Stop", onPress: () => { stop(r, "stopped"); refreshButtons(true); } },
     ],
   };
@@ -1070,38 +1253,122 @@ function boardSections() {
   return out;
 }
 
-async function openMobileSheet() {
-  const { claim: toClaim, todo, needs } = byColumn();
-  const actions = [{ label: "Refresh", run: () => scan("sheet") }];
-  if (toClaim.length) actions.push({ label: `Claim all (${toClaim.length})`, run: () => claimFromBoard(readyToClaim()) });
-  if (todo.some(isActive)) actions.push({ label: "Stop all", run: () => stopAll("sheet") });
-  else if (S.unlocked && todo.length) actions.push({ label: "Start next quest", run: () => start(todo[0].id) });
-  if (S.unlocked) {
-    for (const k of [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))]) {
-      if (TYPE_SETTING[k]) actions.push({ label: `Enable ${TYPE_SETTING[k]}`, run: () => enableType(k) });
-    }
+let sheetOpen = false;
+
+function shortLabel(s, max = 38) {
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+async function openQuestSheet(id, depth = 0) {
+  const e = entries.get(id);
+  const q = latest.get(id);
+  if (!e || !q) return false;
+  const us = status(q);
+  const claimable = e.state === "completed" || e.state === "done" || (!!us?.completed_at && !us?.claimed_at && !isActive(e));
+  const detail = [
+    [rewardLine(q), KIND_LABEL[e.kind], deadline(q)].filter(Boolean).join("  ·  "),
+    `Task: ${e.task} (${e.done}/${e.target}, ${pct(e)}%)`,
+    e.state === "running" && e.eta != null ? `Running — ~${fmt(e.eta)} left`
+      : claimable ? (e.claimError ? `Ready to claim · ⚠️ ${e.claimError}` : "Ready to claim")
+      : e.error ? `Status: ${e.error}`
+      : `State: ${e.state}`,
+  ].filter(Boolean).join("\n");
+
+  const actions = [];
+  if (claimable) actions.push({ label: "Claim reward", run: () => claimFromBoard([q]) });
+  else if (isActive(e)) actions.push({ label: "Stop", run: () => { stop(e, "stopped"); ui.toast(`Stopped ${e.name}`); } });
+  else if (e.reason !== "claimed" && e.reason !== "expired") {
+    actions.push({ label: e.state === "failed" ? "Retry" : e.reason === "notAccepted" ? "Accept & start" : "Start", run: () => { start(e.id); ui.toast(`Queued ${e.name}`); } });
   }
+  if (e.reason === "ignored") actions.push({ label: "Unskip", run: () => { unskip(e.id); ui.toast(`Unskipped ${e.name}`); } });
+  else if (!claimable && e.reason !== "claimed" && e.reason !== "expired") actions.push({ label: "Skip", run: () => { skip(e.id); ui.toast(`Skipped ${e.name}`); } });
+  actions.push({ label: "← Back to Quests", back: true });
+
   const choice = await ui.showSheet({
-    title: "Quests",
-    text: statusText().replace(/\*\*|-# |`/g, ""),
+    title: shortLabel(e.name, 42),
+    text: detail,
     options: actions.map(a => a.label),
   });
-  if (typeof choice === "number" && choice >= 0 && actions[choice]) {
-    await actions[choice].run();
+  if (typeof choice !== "number" || choice < 0 || !actions[choice]) return false;
+  if (actions[choice].back) return depth < 4 ? openMobileSheet(depth + 1) : false;
+  await actions[choice].run();
+  return true;
+}
+
+async function openMobileSheet(depth = 0) {
+  if (depth === 0 && sheetOpen) return;
+  sheetOpen = true;
+  try {
+    if (depth === 0 && S.unlocked && !entries.size) await scan("sheet");
+    const { claim: toClaim, todo, needs } = byColumn();
+    const actions = [];
+    if (!S.unlocked) {
+      actions.push({
+        label: "Unlock plugin (I understand the risk)",
+        reopen: true,
+        run: () => { S.unlocked = true; scan("sheet"); ui.toast("Questify unlocked"); },
+      });
+    }
+    if (toClaim.length > 1) actions.push({ label: `Claim all (${toClaim.length})`, run: () => claimFromBoard(readyToClaim()) });
+    else if (toClaim.length === 1) actions.push({ label: `Claim ${shortLabel(toClaim[0].name, 26)}`, run: () => claimFromBoard(readyToClaim()) });
+    actions.push({ label: "Refresh", reopen: true, run: () => scan("sheet") });
+    if (todo.some(isActive)) actions.push({ label: "Stop all", run: () => { stopAll("sheet"); ui.toast("Stopped all quests"); } });
+    else if (S.unlocked && todo.length) actions.push({ label: "Start next quest", run: () => start(todo[0].id) });
+    if (S.unlocked) {
+      for (const k of [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))]) {
+        if (TYPE_SETTING[k]) actions.push({ label: `Enable ${TYPE_SETTING[k]}`, reopen: true, run: () => { enableType(k); ui.toast(`Enabled ${TYPE_SETTING[k]}`); } });
+      }
+    }
+
+    const inspectable = [...toClaim, ...todo, ...needs.filter(e => ["notAccepted", "start", "ignored"].includes(e.reason))].slice(0, 12);
+    for (const e of inspectable) {
+      const prefix = CARD_ICON[e.state] ?? (toClaim.includes(e) ? "✅" : "•");
+      const tail = e.state === "running" ? `${pct(e)}%` : toClaim.includes(e) ? "claim" : e.reason === "notAccepted" ? "accept" : e.reason === "ignored" ? "skipped" : e.state;
+      actions.push({ label: `${prefix} ${shortLabel(e.name, 28)} (${tail})`, inspect: e.id });
+    }
+
+    const choice = await ui.showSheet({
+      title: "Quests",
+      text: statusText().replace(/\*\*|-# |`/g, ""),
+      options: actions.map(a => a.label),
+    });
+    if (typeof choice !== "number" || choice < 0 || !actions[choice]) return;
+    const picked = actions[choice];
+    if (picked.inspect) {
+      sheetOpen = false;
+      await openQuestSheet(picked.inspect, depth + 1);
+      return;
+    }
+    await picked.run();
+    if (picked.reopen && depth < 4) {
+      sheetOpen = false;
+      await openMobileSheet(depth + 1);
+    }
+  } finally {
+    sheetOpen = false;
   }
 }
 
-function openBoard() {
+function openBoard(from = "board") {
   try { page?.close(); } catch {}
+  page = null;
+  // On iOS and inside mobile Settings (rendered inside a sheet), Sunbird has no
+  // active navigator and ui.openPage logs "no active navigator" without throwing.
+  // Use ui.showSheet directly there so the board always opens.
+  if (phoenix.platform === "ios" || (MOBILE && from === "settings")) {
+    openMobileSheet().catch(() => {});
+    return;
+  }
   try {
     page = ui.openPage({ title: "Quests", sections: boardSections() });
+    if (!page) throw new Error("openPage returned empty handle");
   } catch (err) {
     log.warn(TAG, "openPage unavailable, showing a sheet", String(err));
     page = null;
     openMobileSheet().catch(() => {});
   }
 }
-function redraw() { if (page) openBoard(); }
+function redraw() { if (page) openBoard("redraw"); }
 
 // --- /quests ----------------------------------------------------------------
 
@@ -1164,7 +1431,7 @@ phoenix.commands.register({
     const arg = ctx.options?.quest ?? words.slice(1).join(" ");
     const all = [...latest.values()];
     switch (sub) {
-      case "board": case "panel": openBoard(); return;
+      case "board": case "panel": openBoard("command"); return;
       case "run": {
         if (!S.unlocked) return void ctx.reply("Locked. Turn on “I understand the risk” in the plugin's settings first.");
         const ok = await scan("command", true);
@@ -1229,6 +1496,9 @@ function resetForAccount(newUid) {
   stopAll("account switch");
   entries.clear();
   latest.clear();
+  appExeCache.clear();
+  forceDesktopUA = MOBILE;
+  useDesktopSuperProps = false;
   busy = false;
   uid = newUid;
   blockedUntil = Number(phoenix.storage.get(key("blockedUntil"))) || 0;

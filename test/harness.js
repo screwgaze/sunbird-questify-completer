@@ -9,7 +9,7 @@ const PLUGIN = fs.readFileSync(process.argv[2], "utf8");
 const T0 = Date.parse("2026-12-11T12:00:00Z");
 const iso = ms => new Date(ms).toISOString();
 
-function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, sheetChoice = -1 }) {
+function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, publicApps = {}, consoleOffline = false, consoleHints = [], requireElectronOnHeartbeat = false, requireSuperPropsOnHeartbeat = false, forceHeartbeat401 = false, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, silentNullOpenPage = false, sheetChoice = -1 }) {
   let now = T0;
   const timers = [];
   const log = [];
@@ -20,6 +20,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   const storage = new Map();
   const buttons = { serverList: [], header: [], panels: [] };
   let page = null;
+  let openPageCalls = 0;
   let responseHook = null, unload = null, accountSwitch = null, command = null, schema = null;
   const overrides = { ...settings };
   let currentUser = "1000";
@@ -36,9 +37,15 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   });
   const tasksOf = q => q.config.task_config_v2?.tasks ?? q.config.task_config?.tasks ?? {};
   const taskOf = q => Object.keys(tasksOf(q))[0];
+  const headerGet = (headers, name) => {
+    if (!headers) return undefined;
+    const key = Object.keys(headers).find(k => k.toLowerCase() === name.toLowerCase());
+    return key ? headers[key] : undefined;
+  };
 
-  function handle(method, path, body) {
-    requests.push({ at: now, method, path, body, user: currentUser });
+  function handle(method, path, body, init) {
+    const reqHeaders = init?.headers ?? {};
+    requests.push({ at: now, method, path, body, headers: reqHeaders, user: currentUser });
     if (method === "GET" && path === "/quests/@me") {
       if (currentUser !== "1000") return reply(200, { quests: [], quest_enrollment_blocked_until: null });
       return reply(200, {
@@ -46,6 +53,10 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         quest_enrollment_blocked_until: blockedUntil,
         quest_access_suspended_until: suspendedUntil,
       });
+    }
+    if (method === "GET" && path.startsWith("/applications/public?")) {
+      const id = decodeURIComponent(path.split("application_ids=")[1] ?? "");
+      return publicApps[id] ? reply(200, [publicApps[id]]) : reply(404, {});
     }
     if (method === "GET" && path === "/users/@me/channels") return reply(200, dms);
     if (method === "GET" && path === "/users/@me/guilds") return reply(200, guilds);
@@ -70,7 +81,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
       if (ageGated.includes(pt[1])) return reply(403, { code: 50165, message: "age verification required" });
       return reply(200, { ticket: "abc=.def=" });
     }
-    const m = path.match(/^\/quests\/(\w+)\/([\w-]+)$/);
+    const m = path.match(/^\/quests\/(\w+)\/([\w-]+(?:\/[\w-]+)?)$/);
     if (!m) return reply(404, {});
     const [, id, action] = m;
     const q = server.get(id);
@@ -88,13 +99,22 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         if (!s.enrolled_at) return reply(400, { message: "not enrolled" });
         const allowed = (now - Date.parse(s.enrolled_at)) / 1000 + 15; // simulated anti-cheat
         if (body.timestamp > allowed) { s.flagged = true; return reply(400, { message: "too fast" }); }
-        const v = Math.max(s.progress[task]?.value ?? 0, body.timestamp);
-        s.progress[task] = { value: v };
-        if (v >= t.target && !s.completed_at) s.completed_at = iso(now);
+        const vTask = tasksOf(q).WATCH_VIDEO_ON_MOBILE ? "WATCH_VIDEO_ON_MOBILE" : task;
+        const vt = tasksOf(q)[vTask] ?? t;
+        const v = Math.max(s.progress[vTask]?.value ?? 0, body.timestamp);
+        s.progress[vTask] = { value: v };
+        if (v >= vt.target && !s.completed_at) s.completed_at = iso(now);
         return reply(200, s);
       }
       case "heartbeat": {
         if (!s.enrolled_at) return reply(400, { message: "not enrolled" });
+        if (forceHeartbeat401) return reply(401, { message: "Unauthorized" });
+        if (requireElectronOnHeartbeat && !/Electron\//.test(headerGet(reqHeaders, "User-Agent") ?? "")) {
+          return reply(401, { message: "Unauthorized" });
+        }
+        if (requireSuperPropsOnHeartbeat && !headerGet(reqHeaders, "X-Super-Properties")) {
+          return reply(401, { message: "Unauthorized" });
+        }
         if (task === "PLAY_ACTIVITY") {
           const expectedDm = dms[0]?.id ? `call:${dms[0].id}:1` : null;
           const validGuild = /^guild:\w+:\w+:\w+$/.test(body.stream_key || "");
@@ -110,6 +130,19 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         s._last = now;
         return reply(200, s);
       }
+      case "console/start": {
+        if (!s.enrolled_at) return reply(400, { message: "not enrolled" });
+        if (consoleOffline) {
+          return reply(200, { started: false, quest_user_status: null, error_hints: consoleHints.length ? consoleHints : ["Xbox account seems to be offline."] });
+        }
+        s._consoleStarted = true;
+        s.progress[task] = { value: t.target };
+        s.completed_at = iso(now);
+        return reply(200, { started: true, quest_user_status: s, error_hints: [] });
+      }
+      case "console/stop":
+        s._consoleStopped = true;
+        return reply(204, null);
       case "claim-reward":
         if (!s.completed_at) return reply(400, { message: "not complete" });
         s.claimed_at = iso(now);
@@ -186,7 +219,9 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         return handle;
       },
       openPage: o => {
+        openPageCalls++;
         if (noOpenPage) throw new Error("openPage not supported");
+        if (silentNullOpenPage) return null;
         page = { ...o, open: true };
         const p = page;
         const handle = {
@@ -197,7 +232,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
       },
       showSheet: async opts => {
         sheets.push(opts);
-        return typeof sheetChoice === "function" ? sheetChoice(opts) : sheetChoice;
+        return typeof sheetChoice === "function" ? sheetChoice(opts, sheets.length) : sheetChoice;
       },
     },
     commands: { register: c => { command = c; return () => {}; }, list: () => [] },
@@ -207,9 +242,9 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
     fetch: async (url, init) => activity(url, init),
     discord: {
       me: async () => ({ id: currentUser, premium_type: premium }),
-      get: async path => handle("GET", path),
-      delete: async path => handle("DELETE", path),
-      post: async (path, body) => handle("POST", path, body),
+      get: async (path, init) => handle("GET", path, undefined, init),
+      delete: async (path, init) => handle("DELETE", path, undefined, init),
+      post: async (path, body, init) => handle("POST", path, body, init),
       onResponse: (filter, h) => { responseHook = { filter, h }; return () => {}; },
     },
   };
@@ -222,6 +257,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
     phoenix, server, requests, fetches, log, notes, sheets, storage, overrides, buttons, grantList,
     get now() { return now; },
     get page() { return page; },
+    get openPageCalls() { return openPageCalls; },
     async advanceUntil(pred, maxMs) {
       const end = now + maxMs;
       await flush();
@@ -772,28 +808,139 @@ const SUNBIRD_PERMISSIONS = ["gateway", "rewrite", "gateway-send", "discord", "d
     assert.ok(/suspended/.test(await w.cmd("status")));
   });
 
-  await test("mobile board one-tap Enable Activities & interactive showSheet fallback", async () => {
+  await test("mobile board: chat header openPage + one-tap Enable Activities & Settings showSheet", async () => {
     const q = quest("1", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002", name: "Activity Mob" });
     const w = makeWorld({ platform: "android", quests: [q], settings: ON });
     await w.clientFetchesQuests();
     await w.advance(5e3);
-    w.pressSetting("board");
+    w.buttons.header[0].onPress();
     assert.ok(/Enable Activities/.test(w.boardText()));
     await w.pressPage("Enable Activities");
     await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
     assert.ok(st(w, "1").completed_at);
 
+    // Pressing Open Quests board in Settings on Android/iOS opens interactive showSheet directly (no openPage navigator error)
     const w2 = makeWorld({
       platform: "android",
       quests: [quest("2", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002" })],
       settings: ON,
-      noOpenPage: true,
       sheetChoice: opts => opts.options.indexOf("Enable Activities"),
     });
     await w2.clientFetchesQuests();
     w2.pressSetting("board");
     await w2.advanceUntil(() => st(w2, "2").completed_at, 3600e3);
+    assert.strictEqual(w2.openPageCalls, 0, "Settings button on mobile uses showSheet directly");
     assert.ok(w2.sheets.length >= 1 && st(w2, "2").completed_at);
+
+    // Silent null openPage handle in chat also falls back cleanly to showSheet
+    const w3 = makeWorld({
+      platform: "android",
+      quests: [quest("3", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002" })],
+      settings: ON,
+      silentNullOpenPage: true,
+      sheetChoice: opts => opts.options.indexOf("Enable Activities"),
+    });
+    await w3.clientFetchesQuests();
+    w3.buttons.header[0].onPress();
+    await w3.advanceUntil(() => st(w3, "3").completed_at, 3600e3);
+    assert.ok(w3.sheets.length >= 1 && st(w3, "3").completed_at);
+  });
+
+  await test("iOS game quests (PLAY_ON_DESKTOP & PLAY_ON_DESKTOP_V2) pass Electron UA + executable_path and avoid 401", async () => {
+    const q1 = quest("1", { task: "PLAY_ON_DESKTOP", target: 60, enrolledAgo: 0, app: "90010", name: "Exodus Demo" });
+    const q2 = quest("2", { task: "PLAY_ON_DESKTOP_V2", target: 60, enrolledAgo: 0, app: "90011", name: "Capcom Holiday" });
+    const w = makeWorld({
+      platform: "ios",
+      quests: [q1, q2],
+      settings: { ...ON, types: ["video", "play"] },
+      requireElectronOnHeartbeat: true,
+      publicApps: {
+        "90010": { id: "90010", name: "Exodus Demo", executables: [{ os: "win32", name: "exodus.exe" }] },
+      },
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at && st(w, "2").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at && st(w, "2").completed_at, "both PLAY_ON_DESKTOP and PLAY_ON_DESKTOP_V2 completed on iOS");
+    const hb1 = posts(w, /\/quests\/1\/heartbeat/);
+    assert.ok(hb1.every(r => /Electron\//.test(r.headers["User-Agent"] ?? "")), "sent desktop Electron User-Agent");
+    assert.ok(hb1.every(r => r.body.executable_path === "C:\\Program Files\\Exodus Demo\\exodus.exe"), `sent executable_path: ${JSON.stringify(hb1[0]?.body)}`);
+  });
+
+  await test("adaptive 401 retry adds X-Super-Properties automatically", async () => {
+    const w = makeWorld({
+      platform: "ios",
+      quests: [quest("1", { task: "PLAY_ON_DESKTOP", target: 60, enrolledAgo: 0, app: "90012" })],
+      settings: { ...ON, types: ["play"] },
+      requireElectronOnHeartbeat: true,
+      requireSuperPropsOnHeartbeat: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at, "retried with X-Super-Properties and completed");
+    const hb = posts(w, /\/quests\/1\/heartbeat/);
+    assert.ok(hb.some(r => typeof r.headers["X-Super-Properties"] === "string" && r.headers["X-Super-Properties"].length > 20));
+  });
+
+  await test("console quests (PLAY_ON_XBOX) use /console/start and surface offline hint clearly", async () => {
+    const wOk = makeWorld({
+      platform: "ios",
+      quests: [quest("1", { task: "PLAY_ON_XBOX", target: 60, enrolledAgo: 0, name: "Xbox Game" })],
+      settings: { ...ON, types: ["play"] },
+    });
+    await wOk.clientFetchesQuests();
+    await wOk.advanceUntil(() => st(wOk, "1").completed_at, 600e3);
+    assert.ok(st(wOk, "1").completed_at && posts(wOk, /console\/start/).length === 1);
+
+    const wOff = makeWorld({
+      platform: "ios",
+      quests: [quest("2", { task: "PLAY_ON_XBOX", target: 60, enrolledAgo: 0, name: "Xbox Offline" })],
+      settings: { ...ON, types: ["play"] },
+      consoleOffline: true,
+      consoleHints: ["Xbox account Player1 seems to be offline."],
+    });
+    await wOff.clientFetchesQuests();
+    await wOff.advance(30e3);
+    assert.ok(/offline/.test(await wOff.cmd("status")));
+    assert.strictEqual(posts(wOff, /heartbeat/).length, 0, "console quests never spam desktop heartbeat");
+  });
+
+  await test("multi-task fallback switches to WATCH_VIDEO_ON_MOBILE if PLAY_ON_DESKTOP rejects 401", async () => {
+    const q = quest("1", { task: "PLAY_ON_DESKTOP", target: 60, enrolledAgo: 0, app: "90013", name: "Multi Task" });
+    q.user_status.progress = { PLAY_ON_DESKTOP: { value: 10 } }; // initially picks in-progress PLAY_ON_DESKTOP
+    q.config.task_config_v2.tasks.WATCH_VIDEO_ON_MOBILE = { type: "WATCH_VIDEO_ON_MOBILE", target: 30 };
+    const w = makeWorld({
+      platform: "ios",
+      quests: [q],
+      settings: { ...ON, types: ["video", "play"] },
+      forceHeartbeat401: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at, "fell back from rejected PLAY_ON_DESKTOP to WATCH_VIDEO_ON_MOBILE");
+    assert.ok(posts(w, /video-progress/).length > 0);
+  });
+
+  await test("iOS interactive quest sheet opens on header/settings, inspects quest, and unlocks", async () => {
+    const q = quest("1", { task: "WATCH_VIDEO_ON_MOBILE", target: 30, name: "iOS Video" });
+    let step = 0;
+    const w = makeWorld({
+      platform: "ios",
+      quests: [q],
+      settings: { unlocked: false },
+      sheetChoice: opts => {
+        step++;
+        if (step === 1) return opts.options.indexOf("Unlock plugin (I understand the risk)");
+        if (step === 2) return opts.options.findIndex(o => o.includes("iOS Video"));
+        if (step === 3) return opts.options.indexOf("Accept & start");
+        return -1;
+      },
+    });
+    await w.clientFetchesQuests();
+    w.pressSetting("board");
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.strictEqual(w.openPageCalls, 0, "iOS never triggers open_page: no active navigator");
+    assert.ok(w.sheets.length >= 3, `opened multi-step interactive sheet (${w.sheets.length} sheets)`);
+    assert.ok(st(w, "1").completed_at, "unlocked, inspected, accepted, and completed quest via mobile sheet");
   });
 
   await test("legacy task_config fallback and ACHIEVEMENT_IN_GAME explanation", async () => {

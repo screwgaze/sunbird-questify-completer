@@ -146,12 +146,17 @@ function createSandbox(platform = "android") {
   const server = new Map(createSampleQuests().map(q => [q.id, q]));
   const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: () => JSON.stringify(body), json: () => body });
   const taskOf = q => Object.keys(q.config.task_config_v2.tasks)[0];
+  let activeSheet = null;
 
-  function handle(method, reqPath, body) {
+  function handle(method, reqPath, body, init) {
+    const reqHeaders = init?.headers ?? {};
     requests.push({ at: iso(now), method, path: reqPath, body: body ?? null, user: currentUser });
     if (requests.length > 80) requests.shift();
     if (method === "GET" && reqPath === "/quests/@me") {
       return reply(200, { quests: [...server.values()].map(q => JSON.parse(JSON.stringify(q))), quest_enrollment_blocked_until: null });
+    }
+    if (method === "GET" && reqPath.startsWith("/applications/public?")) {
+      return reply(200, [{ id: "90004", name: "Game Quest", executables: [{ os: "win32", name: "game.exe" }] }]);
     }
     if (method === "GET" && reqPath === "/users/@me/channels") return reply(200, [{ id: "555", type: 1 }]);
     if (method === "GET" && reqPath === "/users/@me/guilds") return reply(200, [{ id: "888" }]);
@@ -197,6 +202,10 @@ function createSandbox(platform = "android") {
       }
       case "heartbeat": {
         if (!s.enrolled_at) return reply(400, { message: "not enrolled" });
+        const ua = reqHeaders["User-Agent"] ?? reqHeaders["user-agent"] ?? "";
+        if ((platform === "android" || platform === "ios") && !/Electron\//.test(ua)) {
+          return reply(401, { message: "Unauthorized" });
+        }
         if (s._last) {
           const v = Math.min(t.target, (s.progress[task]?.value ?? 0) + Math.min((now - s._last) / 1000, 30));
           s.progress[task] = { value: v };
@@ -283,6 +292,7 @@ function createSandbox(platform = "android") {
         return handleObj;
       }),
       openPage: o => {
+        activeSheet = null;
         page = { ...o, open: true };
         const p = page;
         return {
@@ -290,7 +300,9 @@ function createSandbox(platform = "android") {
           update: next => { Object.assign(p, next); },
         };
       },
-      showSheet: async () => -1,
+      showSheet: opts => new Promise(resolve => {
+        activeSheet = { opts, resolve };
+      }),
     },
     commands: { register: c => { command = c; return () => {}; }, list: () => [] },
     sleep: ms => new Promise(resolve => timers.push({ at: now + ms, resolve })),
@@ -299,9 +311,9 @@ function createSandbox(platform = "android") {
     fetch: async (url, init) => handleActivityFetch(url, init),
     discord: {
       me: async () => ({ id: currentUser, premium_type: 0 }),
-      get: async p => handle("GET", p),
-      delete: async p => handle("DELETE", p),
-      post: async (p, b) => handle("POST", p, b),
+      get: async (p, init) => handle("GET", p, undefined, init),
+      delete: async (p, init) => handle("DELETE", p, undefined, init),
+      post: async (p, b, init) => handle("POST", p, b, init),
       onResponse: (filter, h) => { responseHook = { filter, h }; return () => {}; },
     },
   };
@@ -350,6 +362,14 @@ function createSandbox(platform = "android") {
       if (page?.open) { schema.board.onPress(); await flush(); }
     },
     async pressBoardButton(sectionIndex, buttonIndex) {
+      if (activeSheet && !page?.open) {
+        const res = activeSheet.resolve;
+        activeSheet = null;
+        res(buttonIndex);
+        await flush();
+        if (!activeSheet && !page?.open) { schema.board.onPress(); await flush(); }
+        return;
+      }
       if (!page?.open) { schema.board.onPress(); await flush(); }
       const sec = page.sections[sectionIndex];
       const btn = sec?.buttons?.[buttonIndex];
@@ -369,7 +389,7 @@ function createSandbox(platform = "android") {
       });
       await flush();
       lastCommandReply = out ?? "(command executed)";
-      if (page?.open) { schema.board.onPress(); await flush(); }
+      if (page?.open || activeSheet) { schema.board.onPress(); await flush(); }
     },
     snapshot() {
       const activeHeader = [...buttons.header].reverse().find(b => !b.removed) ?? null;
@@ -379,23 +399,38 @@ function createSandbox(platform = "android") {
         if (def.type === "notice" || def.type === "button") continue;
         settingsState[k] = k in overrides ? overrides[k] : def.default;
       }
-      const serializedSections = (page?.sections ?? []).map((sec, idx) => {
-        if (sec.type === "buttons") {
-          return {
-            index: idx,
-            type: "buttons",
-            buttons: sec.buttons.map((b, bIdx) => ({ index: bIdx, label: b.label, danger: !!b.danger })),
-          };
-        }
-        return { index: idx, type: "text", title: sec.title || "", text: sec.text || "" };
-      });
+      const serializedSections = page?.open
+        ? (page.sections ?? []).map((sec, idx) => {
+            if (sec.type === "buttons") {
+              return {
+                index: idx,
+                type: "buttons",
+                buttons: sec.buttons.map((b, bIdx) => ({ index: bIdx, label: b.label, danger: !!b.danger })),
+              };
+            }
+            return { index: idx, type: "text", title: sec.title || "", text: sec.text || "" };
+          })
+        : activeSheet
+          ? [
+              { index: 0, type: "text", title: activeSheet.opts.title || "Quests (Mobile Sheet)", text: activeSheet.opts.text || "" },
+              {
+                index: 1,
+                type: "buttons",
+                buttons: (activeSheet.opts.options || []).map((opt, idx) => ({
+                  index: idx,
+                  label: typeof opt === "string" ? opt : opt.label,
+                  danger: typeof opt === "object" && !!opt.danger,
+                })),
+              },
+            ]
+          : [];
       return {
         platform,
         now: iso(now),
         settings: settingsState,
         headerButton: activeHeader ? { label: activeHeader.label, tint: activeHeader.tint } : null,
         nowPlaying: activePanel ? { title: activePanel.title, subtitle: activePanel.subtitle, progress: activePanel.progress } : null,
-        boardOpen: !!page?.open,
+        boardOpen: !!page?.open || !!activeSheet,
         boardSections: serializedSections,
         lastCommandReply,
         notes: notes.slice(-10).reverse(),
@@ -552,7 +587,7 @@ const INDEX_HTML = `<!doctype html>
 
       <div class="card">
         <h2>Test Harness Output</h2>
-        <div class="sub" id="test-summary">Click "Run 30-Scenario Test Suite" to execute <code>node test/harness.js questify-completer.js</code>.</div>
+        <div class="sub" id="test-summary">Click "Run All Tests" to execute <code>node test/harness.js questify-completer.js</code>.</div>
         <pre id="test-out" style="display:none"></pre>
       </div>
 

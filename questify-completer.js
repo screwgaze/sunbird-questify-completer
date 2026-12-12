@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.4.0
+// @version 3.4.1
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.4.0";
+const VERSION = "3.4.1";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -33,117 +33,172 @@ const ICON = "res://ic_mana_quests_missions";
 const TINT_RUNNING = 0xff23a55a; // green
 const TINT_CLAIM = 0xfff0b232;   // gold
 
-const S = phoenix.settings.define({
-  risk: {
-    type: "notice",
-    variant: "danger",
-    title: "Account risk",
-    description:
-      "Completing quests with a plugin can get your account warned or actioned. " +
-      "Nothing runs until you turn on the switch below, and it is at your own risk.",
-  },
-  unlocked: {
-    type: "switch",
-    title: "I understand the risk",
-    description: "While this is off the plugin only watches.",
-    default: false,
-    onChange(on) { runtimeUnlocked = !!on; if (on) scan("settings"); else stopAll("locked"); },
-  },
-  autoComplete: {
-    type: "switch",
-    title: "Auto-complete",
-    description: "Start quests as soon as they're seen. Off: only when you press Start on the Quests board.",
-    default: true,
-    onChange() { reingest(); },
-  },
-  autoEnroll: {
-    type: "switch",
-    title: "Auto-accept quests",
-    description: "Also accept quests you haven't. Discord locks accepting for a while after a few; the plugin waits it out.",
-    default: false,
-    onChange() { reingest(); },
-  },
-  types: {
-    type: "multiselect",
-    title: "Quest types",
-    description:
-      "Video is the most reliable. Games send desktop-compatible heartbeats on mobile/PC and start linked console quests. " +
-      "Activity achievements briefly authorize the activity's app on your account and remove that again afterwards. " +
-      "Stream quests need a real Go Live with a viewer, so they are left to you.",
-    options: [
-      { value: "video", label: "Video" },
-      { value: "play", label: "Games (PC & console)" },
-      { value: "activity", label: "Activities" },
-    ],
-    default: ["video"],
-    onChange() { reingest(); },
-  },
-  rewards: {
-    type: "multiselect",
-    title: "Rewards",
-    description: "Only auto-complete quests that give one of these. Pick none to allow all.",
-    options: [
-      { value: "4", label: "Orbs" },
-      { value: "3", label: "Collectibles" },
-      { value: "2", label: "In-game items" },
-      { value: "1", label: "Codes" },
-      { value: "5", label: "Nitro trials" },
-    ],
-    default: ["4", "3", "2", "1", "5"],
-    onChange() { reingest(); },
-  },
-  videoPace: {
-    type: "select",
-    title: "Video pace",
-    description: "Progress never passes the real time since you accepted. Catch up only speeds up quests you accepted a while ago.",
-    options: [
-      { value: "real", label: "Real-time" },
-      { value: "catchup", label: "Catch up" },
-    ],
-    default: "real",
-  },
-  claim: {
-    type: "switch",
-    title: "Claim rewards automatically",
-    description: "Claim when a quest completes. If Discord wants a captcha you're told to claim it yourself.",
-    default: false,
-  },
-  scanEvery: {
-    type: "number",
-    title: "Check for new quests every (minutes)",
-    description: "0 only checks when you open Discord's Quests page.",
-    default: 30,
-  },
-  headerButton: {
-    type: "switch",
-    title: "Quests button in the chat header",
-    description: "Opens the Quests board. Green while a quest runs, gold when there's something to claim.",
-    default: true,
-    onChange() { mountButton(); },
-  },
-  nowPlaying: {
-    type: "switch",
-    title: "Now-playing panel (desktop)",
-    description: "While a quest runs, shows it with a progress bar above your account. Gone when nothing runs.",
-    default: true,
-    onChange() { paintNowPlaying(true); },
-  },
-  notifications: {
-    type: "switch",
-    title: "Notifications",
-    description: "When a quest finishes or fails. Tapping one opens the Quests board.",
-    default: true,
-  },
-  board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
-  runUncompleted: { type: "button", title: "Complete uncompleted quests now", onPress() { runUncompletedNow(); } },
-  ...(MOBILE ? {
-    mobileTip: {
+let S;
+
+function settingsBoardNotice() {
+  if (!entries.size) {
+    const title = isUnlocked() ? "Quests board (tap Open Quests board)" : "Quests board (locked)";
+    const lines = [
+      isUnlocked()
+        ? "No quests loaded yet — tap “Open Quests board” or “Complete uncompleted quests now” to scan."
+        : "Turn on “I understand the risk” above, or tap “Complete uncompleted quests now” to unlock and scan.",
+    ];
+    if (settingsNote) lines.push(settingsNote);
+    if (viewTreeUnavailable) lines.push("Overlay sheet isn't up on this screen yet; status shows here directly.");
+    return { title, description: lines.join("\n") };
+  }
+  const { claim: toClaim, todo, needs } = byColumn();
+  const grabs = [...toClaim, ...todo].reduce((s, e) => s + orbsOf(latest.get(e.id)), 0);
+  const eta = etaAll(todo);
+  const titleParts = ["Quests board"];
+  if (grabs) titleParts.push(`${num(grabs)} Orbs`);
+  if (toClaim.length) titleParts.push(`${toClaim.length} to claim`);
+  else if (todo.length) titleParts.push(`${todo.length} queued`);
+  const lines = [];
+  if (settingsNote) lines.push(settingsNote);
+  lines.push(`🎁 ${toClaim.length} to claim · ⚡ ${todo.length} queued · ✋ ${needs.length} need you${eta ? ` · ~${fmt(eta)} left` : ""}`);
+  if (!isUnlocked()) lines.push("🔒 Locked: turn on “I understand the risk” above.");
+  else if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `⛔ Quest access suspended (${fmt((suspendedUntil - Date.now()) / 1000)})` : "⛔ Quest access suspended");
+  else if (Date.now() < blockedUntil) lines.push(`⏳ Accepting locked for ${fmt((blockedUntil - Date.now()) / 1000)}`);
+  for (const e of toClaim.slice(0, 2)) {
+    lines.push(`✅ ${e.name}${rewardLine(latest.get(e.id)) ? ` (${rewardLine(latest.get(e.id))})` : ""}`);
+  }
+  for (const e of todo.slice(0, 4)) {
+    const detail = e.state === "running"
+      ? `${bar(e, 8)} ${pct(e)}%${e.eta != null ? `, ${fmt(e.eta)} left` : ""}`
+      : e.done > 0 ? `${pct(e)}% (${fmt(estimate(e))} left)`
+      : e.state === "failed" ? `failed: ${e.error}`
+      : `~${fmt(estimate(e))}`;
+    lines.push(`${CARD_ICON[e.state] ?? "•"} ${e.name} — ${detail}`);
+  }
+  if (todo.length > 4) lines.push(`…and ${todo.length - 4} more in queue`);
+  if (needs.length && todo.length < 3) {
+    for (const e of needs.slice(0, 2)) lines.push(`✋ ${e.name} (${e.error ?? "manual"})`);
+  }
+  if (viewTreeUnavailable) lines.push("Tip: popup sheet needs a chat screen open; live status updates right here (or run /quests board in chat).");
+  return { title: titleParts.join(" · "), description: lines.join("\n") };
+}
+
+function buildSettingsSchema() {
+  const boardInfo = settingsBoardNotice();
+  return {
+    risk: {
       type: "notice",
-      title: "Mobile Quests board tip",
-      description: "If Settings covers the sheet on iOS, tap the Quests icon in the chat header or run /quests board.",
+      variant: "danger",
+      title: "Account risk",
+      description:
+        "Completing quests with a plugin can get your account warned or actioned. " +
+        "Nothing runs until you turn on the switch below, and it is at your own risk.",
     },
-  } : {}),
-});
+    unlocked: {
+      type: "switch",
+      title: "I understand the risk",
+      description: "While this is off the plugin only watches.",
+      default: false,
+      onChange(on) { runtimeUnlocked = !!on; if (on) scan("settings"); else stopAll("locked"); syncSettingsBoard(true); },
+    },
+    autoComplete: {
+      type: "switch",
+      title: "Auto-complete",
+      description: "Start quests as soon as they're seen. Off: only when you press Start on the Quests board.",
+      default: true,
+      onChange() { reingest(); },
+    },
+    autoEnroll: {
+      type: "switch",
+      title: "Auto-accept quests",
+      description: "Also accept quests you haven't. Discord locks accepting for a while after a few; the plugin waits it out.",
+      default: false,
+      onChange() { reingest(); },
+    },
+    types: {
+      type: "multiselect",
+      title: "Quest types",
+      description:
+        "Video is the most reliable. Games send desktop-compatible heartbeats on mobile/PC and start linked console quests. " +
+        "Activity achievements briefly authorize the activity's app on your account and remove that again afterwards. " +
+        "Stream quests need a real Go Live with a viewer, so they are left to you.",
+      options: [
+        { value: "video", label: "Video" },
+        { value: "play", label: "Games (PC & console)" },
+        { value: "activity", label: "Activities" },
+      ],
+      default: ["video"],
+      onChange() { reingest(); },
+    },
+    rewards: {
+      type: "multiselect",
+      title: "Rewards",
+      description: "Only auto-complete quests that give one of these. Pick none to allow all.",
+      options: [
+        { value: "4", label: "Orbs" },
+        { value: "3", label: "Collectibles" },
+        { value: "2", label: "In-game items" },
+        { value: "1", label: "Codes" },
+        { value: "5", label: "Nitro trials" },
+      ],
+      default: ["4", "3", "2", "1", "5"],
+      onChange() { reingest(); },
+    },
+    videoPace: {
+      type: "select",
+      title: "Video pace",
+      description: "Progress never passes the real time since you accepted. Catch up only speeds up quests you accepted a while ago.",
+      options: [
+        { value: "real", label: "Real-time" },
+        { value: "catchup", label: "Catch up" },
+      ],
+      default: "real",
+    },
+    claim: {
+      type: "switch",
+      title: "Claim rewards automatically",
+      description: "Claim when a quest completes. If Discord wants a captcha you're told to claim it yourself.",
+      default: false,
+    },
+    scanEvery: {
+      type: "number",
+      title: "Check for new quests every (minutes)",
+      description: "0 only checks when you open Discord's Quests page.",
+      default: 30,
+    },
+    headerButton: {
+      type: "switch",
+      title: "Quests button in the chat header",
+      description: "Opens the Quests board. Green while a quest runs, gold when there's something to claim.",
+      default: true,
+      onChange() { mountButton(); },
+    },
+    nowPlaying: {
+      type: "switch",
+      title: "Now-playing panel (desktop)",
+      description: "While a quest runs, shows it with a progress bar above your account. Gone when nothing runs.",
+      default: true,
+      onChange() { paintNowPlaying(true); },
+    },
+    notifications: {
+      type: "switch",
+      title: "Notifications",
+      description: "When a quest finishes or fails. Tapping one opens the Quests board.",
+      default: true,
+    },
+    board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
+    runUncompleted: { type: "button", title: "Complete uncompleted quests now", onPress() { runUncompletedNow(); } },
+    claimReady: { type: "button", title: "Claim finished quests", onPress() { claimReadyNow(); } },
+    boardPreview: {
+      type: "notice",
+      title: boardInfo.title,
+      description: boardInfo.description,
+    },
+    ...(MOBILE ? {
+      mobileTip: {
+        type: "notice",
+        title: "Mobile Quests board tip",
+        description: "If Settings covers the sheet on iOS, tap the Quests icon in the chat header or run /quests board.",
+      },
+    } : {}),
+  };
+}
 
 // --- Task types -----------------------------------------------------------
 
@@ -218,6 +273,10 @@ let globalRateLimitUntil = 0;
 let forceDesktopUA = MOBILE;
 let useDesktopSuperProps = false;
 let runtimeUnlocked = false;
+let viewTreeUnavailable = false;
+let settingsNote = "";
+let syncingSettings = false;
+let lastSettingsRefresh = 0;
 const appExeCache = new Map(); // appId -> executable_path | null
 const entries = new Map(); // quest id -> what we know and are doing
 const latest = new Map();  // quest id -> newest quest object from Discord
@@ -243,7 +302,7 @@ const status = q => q?.user_status ?? null;
 const expiry = q => Date.parse(q?.config?.expires_at ?? "") || Infinity;
 const rewardList = q => q?.config?.rewards_config?.rewards ?? [];
 const key = k => `${k}:${uid ?? "anon"}`;
-const isUnlocked = () => !!(S.unlocked || runtimeUnlocked);
+const isUnlocked = () => !!(S?.unlocked || runtimeUnlocked);
 function extraTypes() {
   try {
     const saved = phoenix.storage.get(key("extraTypes"));
@@ -260,6 +319,23 @@ function unlockPlugin() {
   try { S.unlocked = true; } catch {}
   if (latest.size) reingest();
   scan("unlock");
+}
+
+function syncSettingsBoard(triggerRefresh = false) {
+  if (syncingSettings || typeof phoenix.settings?.define !== "function") return;
+  syncingSettings = true;
+  try {
+    S = phoenix.settings.define(buildSettingsSchema());
+    if (triggerRefresh) {
+      lastSettingsRefresh = Date.now();
+      try {
+        const vp = S.videoPace;
+        if (vp === "real" || vp === "catchup") S.videoPace = vp;
+      } catch {}
+    }
+  } finally {
+    syncingSettings = false;
+  }
 }
 
 /** Orbs a quest pays this account: summed over every reward entry, the boosted figure for Nitro. */
@@ -1089,7 +1165,9 @@ function completeAll({ includeUnaccepted = false } = {}) {
 async function runUncompletedNow() {
   if (!isUnlocked()) {
     unlockPlugin();
+    settingsNote = "Unlocked — scanning for uncompleted quests…";
     ui.toast("Unlocked — checking for uncompleted quests…");
+    syncSettingsBoard(true);
   }
   await scan("settings", true);
   const { todo, needs } = byColumn();
@@ -1097,13 +1175,41 @@ async function runUncompletedNow() {
   const queued = completeAll({ includeUnaccepted: false });
   if (queued > 0 || todo.some(isActive)) {
     const top = current() ?? todo[0];
-    ui.toast(top ? `Prioritizing ${top.name} (${pct(top)}%)` : `Queued ${queued} uncompleted quest${queued === 1 ? "" : "s"}`);
+    settingsNote = top ? `Prioritizing ${top.name} (${pct(top)}%)` : `Queued ${queued} uncompleted quest${queued === 1 ? "" : "s"}`;
+    ui.toast(settingsNote);
   } else if (unacceptedCount > 0) {
     const accepted = completeAll({ includeUnaccepted: true });
-    ui.toast(accepted ? `Accepted & queued ${accepted} quest${accepted === 1 ? "" : "s"}` : "No eligible quests to run");
+    settingsNote = accepted ? `Accepted & queued ${accepted} quest${accepted === 1 ? "" : "s"}` : "No eligible quests to run";
+    ui.toast(settingsNote);
   } else {
-    ui.toast("No uncompleted quests ready to run right now");
+    settingsNote = "No uncompleted quests ready to run right now";
+    ui.toast(settingsNote);
   }
+  syncSettingsBoard(true);
+}
+
+async function claimReadyNow() {
+  const ready = readyToClaim();
+  if (!ready.length) {
+    settingsNote = "No finished quests ready to claim right now";
+    ui.toast(settingsNote);
+    syncSettingsBoard(true);
+    return;
+  }
+  const results = [];
+  for (const [i, q] of ready.entries()) {
+    if (i) await phoenix.sleep(rand(1500, 3000));
+    results.push(await claim(q, { gen: generation, uid, cancelled: false }, { quiet: true }));
+  }
+  const ok = results.filter(r => r === "ok").length;
+  const captcha = results.filter(r => r === "captcha").length;
+  settingsNote = ok === ready.length
+    ? `Claimed ${ok} finished quest${ok === 1 ? "" : "s"}`
+    : captcha
+      ? `Discord wants a captcha for ${captcha} quest${captcha === 1 ? "" : "s"} — claim in Discord's Quests tab`
+      : `Claimed ${ok}/${ready.length} quests`;
+  ui.toast(settingsNote);
+  syncSettingsBoard(true);
 }
 
 function skip(id) {
@@ -1190,6 +1296,8 @@ function refreshButtons(force = false) {
   if (page && typeof page.update === "function") {
     try { page.update({ title: "Quests", sections: boardSections() }); } catch { /* gone */ }
   }
+  const shouldRefreshSettings = (MOBILE || viewTreeUnavailable) && (force || now - lastSettingsRefresh >= 4000);
+  syncSettingsBoard(shouldRefreshSettings);
 }
 
 function paintNowPlaying(force = false) {
@@ -1396,22 +1504,47 @@ function mobileSheetText() {
   return lines.join("\n");
 }
 
+function isViewTreeDown(err) {
+  return /view tree is not up|not_drawn/i.test(String(err?.message ?? err ?? ""));
+}
+
 async function presentSheet({ title, text, options }) {
   if (typeof ui.showSheet === "function") {
     try {
-      return await ui.showSheet({ title, text, options });
+      const res = await ui.showSheet({ title, text, options });
+      viewTreeUnavailable = false;
+      return res;
     } catch (err) {
+      if (isViewTreeDown(err)) {
+        viewTreeUnavailable = true;
+        err.viewTreeDown = true;
+        throw err;
+      }
       log.warn(TAG, "showSheet failed, trying choose", String(err));
     }
   }
   if (typeof ui.choose === "function") {
     try {
-      return await ui.choose({ title, message: text, options });
+      const res = await ui.choose({ title, message: text, options });
+      viewTreeUnavailable = false;
+      return res;
     } catch (err) {
+      if (isViewTreeDown(err)) {
+        viewTreeUnavailable = true;
+        err.viewTreeDown = true;
+        throw err;
+      }
       log.warn(TAG, "choose with message failed, trying compact choose", String(err));
       try {
-        return await ui.choose({ title, options });
+        const res = await ui.choose({ title, options });
+        viewTreeUnavailable = false;
+        return res;
       } catch (err2) {
+        if (isViewTreeDown(err2)) {
+          viewTreeUnavailable = true;
+          err2.viewTreeDown = true;
+          throw err2;
+        }
         log.warn(TAG, "choose failed", String(err2));
       }
     }
@@ -1526,37 +1659,75 @@ async function openMobileSheet(depth = 0, offset = 0, seq = null) {
   }
 }
 
-function openBoard(from = "board") {
+async function openBoardAsync(from = "board", replyFn = null) {
   try { page?.close(); } catch {}
   page = null;
   // On iOS and inside mobile Settings (rendered inside a modal/sheet), Sunbird
   // has no active root navigator and ui.openPage logs "no active navigator".
   // Open the native sheet immediately without blocking or deadlocking.
   if (phoenix.platform === "ios" || (MOBILE && from === "settings")) {
-    openMobileSheet().catch(err => {
+    try {
+      await openMobileSheet();
+      return true;
+    } catch (err) {
+      const treeDown = !!(err?.viewTreeDown || isViewTreeDown(err));
+      if (treeDown) viewTreeUnavailable = true;
+      if (from === "settings" && treeDown) {
+        log.info(TAG, "sheet overlay unavailable from Settings (view tree not up); refreshing inline Quests board");
+        settingsNote = entries.size
+          ? "Board updated below (popup sheet needs a chat screen open)."
+          : isUnlocked()
+            ? "Scanning Discord quests into the inline board below…"
+            : "Turn on “I understand the risk” or tap “Complete uncompleted quests now” below.";
+        syncSettingsBoard(true);
+        if (isUnlocked()) {
+          await scan("settings");
+          settingsNote = entries.size
+            ? `Refreshed ${entries.size} quests into the inline board below.`
+            : "No active quests returned yet — open Discord's Quests tab once, then tap again.";
+          syncSettingsBoard(true);
+        }
+        return false;
+      }
       log.warn(TAG, "openMobileSheet failed", String(err));
-      if (from !== "settings" && typeof ui.openPage === "function") {
+      if (typeof replyFn === "function") {
+        replyFn(statusText());
+        return false;
+      }
+      if (from !== "settings" && !treeDown && typeof ui.openPage === "function") {
         try {
           page = ui.openPage({ title: "Quests", sections: boardSections() });
-          if (page) return;
+          if (page) return true;
         } catch {}
       }
+      syncSettingsBoard(true);
       ui.toast("Couldn't open Quests sheet here — tap Quests in chat or run /quests status");
-    });
-    return;
+      return false;
+    }
   }
   try {
     page = ui.openPage({ title: "Quests", sections: boardSections() });
     if (!page) throw new Error("openPage returned empty handle");
+    return true;
   } catch (err) {
     log.warn(TAG, "openPage unavailable, showing a sheet", String(err));
     page = null;
-    openMobileSheet().catch(err2 => {
+    try {
+      await openMobileSheet();
+      return true;
+    } catch (err2) {
       log.warn(TAG, "openMobileSheet fallback failed", String(err2));
+      if (typeof replyFn === "function") {
+        replyFn(statusText());
+        return false;
+      }
+      syncSettingsBoard(true);
       ui.toast("Couldn't open Quests board — try /quests status");
-    });
+      return false;
+    }
   }
 }
+function openBoard(from = "board", replyFn = null) { openBoardAsync(from, replyFn); }
 function redraw() { if (page) openBoard("redraw"); }
 
 // --- /quests ----------------------------------------------------------------
@@ -1620,7 +1791,7 @@ phoenix.commands.register({
     const arg = ctx.options?.quest ?? words.slice(1).join(" ");
     const all = [...latest.values()];
     switch (sub) {
-      case "board": case "panel": openBoard("command"); return;
+      case "board": case "panel": await openBoardAsync("command", t => ctx.reply(t)); return;
       case "run": {
         if (!isUnlocked()) return void ctx.reply("Locked. Turn on “I understand the risk” in the plugin's settings first.");
         const ok = await scan("command", true);
@@ -1729,6 +1900,8 @@ async function background(gen) {
     }
   }
 }
+
+S = phoenix.settings.define(buildSettingsSchema());
 
 mountButton();
 

@@ -9,7 +9,7 @@ const PLUGIN = fs.readFileSync(process.argv[2], "utf8");
 const T0 = Date.parse("2026-12-11T12:00:00Z");
 const iso = ms => new Date(ms).toISOString();
 
-function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, publicApps = {}, consoleOffline = false, consoleHints = [], requireElectronOnHeartbeat = false, requireSuperPropsOnHeartbeat = false, forceHeartbeat401 = false, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, silentNullOpenPage = false, failShowSheet = false, sheetChoice = -1 }) {
+function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, publicApps = {}, consoleOffline = false, consoleHints = [], requireElectronOnHeartbeat = false, requireSuperPropsOnHeartbeat = false, forceHeartbeat401 = false, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, silentNullOpenPage = false, failShowSheet = false, failViewTree = false, sheetChoice = -1 }) {
   let now = T0;
   const timers = [];
   const log = [];
@@ -237,11 +237,13 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         return handle;
       },
       showSheet: async opts => {
+        if (failViewTree) throw new Error("Phoenix's view tree is not up yet");
         if (failShowSheet) throw new Error("this view isn't on screen yet");
         sheets.push(opts);
         return typeof sheetChoice === "function" ? sheetChoice(opts, sheets.length) : sheetChoice;
       },
       choose: async opts => {
+        if (failViewTree) throw new Error("Phoenix's view tree is not up yet");
         chooses.push(opts);
         return typeof sheetChoice === "function" ? sheetChoice(opts, chooses.length) : sheetChoice;
       },
@@ -268,6 +270,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
     phoenix, server, requests, fetches, log, notes, sheets, chooses, storage, overrides, buttons, grantList,
     get now() { return now; },
     get page() { return page; },
+    get schema() { return schema; },
     get openPageCalls() { return openPageCalls; },
     async advanceUntil(pred, maxMs) {
       const end = now + maxMs;
@@ -1018,6 +1021,27 @@ const SUNBIRD_PERMISSIONS = ["gateway", "rewrite", "gateway-send", "discord", "d
     w.pressSetting("runUncompleted");
     await w.advanceUntil(() => st(w, "2").completed_at, 3600e3);
     assert.ok(st(w, "2").completed_at, "runUncompleted completed uncompleted video quests");
+  });
+
+  await test("iOS view-tree-not-up fallback updates inline Settings board, replies to /quests board, and claims via claimReady", async () => {
+    const partial = quest("1", { task: "WATCH_VIDEO_ON_MOBILE", target: 60, enrolledAgo: 0, name: "Partial Mobile" });
+    partial.user_status.progress = { WATCH_VIDEO_ON_MOBILE: { value: 42 } };
+    const ready = quest("2", { task: "WATCH_VIDEO_ON_MOBILE", target: 30, enrolledAgo: 10, completed: true, name: "Ready To Claim" });
+    const w = makeWorld({
+      platform: "ios",
+      quests: [partial, ready],
+      settings: ON,
+      failViewTree: true,
+    });
+    w.pressSetting("board");
+    await w.advance(100);
+    assert.ok(/Partial Mobile/.test(w.schema.boardPreview.description), "inline Settings boardPreview updated with live quests");
+    assert.ok(!w.log.some(([lvl, msg]) => lvl === "warn" && /choose failed|choose with message failed/.test(msg)), "no redundant choose warnings");
+    const cmdReply = await w.cmd("board");
+    assert.ok(cmdReply && /Partial Mobile/.test(cmdReply), "/quests board fell back to chat status reply when view tree is not up");
+    w.pressSetting("claimReady");
+    await w.advanceUntil(() => st(w, "2").claimed_at, 5000);
+    assert.ok(st(w, "2").claimed_at, "claimReady button claimed finished quest from Settings");
   });
 
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");

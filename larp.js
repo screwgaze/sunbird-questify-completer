@@ -1,5 +1,5 @@
 // @description Visually customize your local Discord profile preview (names, avatar, banner, bio, pronouns, colors, badges, Nitro/Boost tenure, decorations, effects, connections) and import other users' profiles
-// @version 1.0.0
+// @version 1.1.0
 // @author port of Illegalcord's LarpCord, adapted for Sunbird
 // @permissions gateway discord http
 
@@ -19,7 +19,7 @@
 
 "use strict";
 
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const TAG = "[larp]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -239,12 +239,15 @@ let collectiblesCache = loadStoreObject(STORE_COLLECTIBLES);
 let storedData = {};
 let isEnabled = true;
 let settingsNote = "";
+let importTargetId = "";
+let lastViewedUser = null;
 let viewTreeUnavailable = false;
 let boardPage = null;
 let boardOpen = false;
 let headerButton = null;
 let accountButton = null;
 let S = null;
+let sheetSeq = 0;
 const removers = [];
 let unloaded = false;
 
@@ -1232,9 +1235,33 @@ function buildSettingsSchema() {
     openBoard: {
       type: "button",
       title: "Open Larp Editor",
-      description: "Preview your profile, manage connections & presets, and quick-edit cosmetics.",
+      description: "Preview your profile, manage cosmetics & presets, and quick-edit on desktop or mobile.",
       onPress() {
-        openBoard({ fromSettings: true });
+        void openBoard({ fromSettings: true });
+      },
+    },
+    importLastViewed: {
+      type: "button",
+      title: lastViewedUser ? `Import last viewed (@${lastViewedUser.username || lastViewedUser.id})` : "Import last viewed / target user",
+      description: lastViewedUser
+        ? `Tap to copy ${lastViewedUser.globalName || lastViewedUser.username || lastViewedUser.id}'s profile into Larp.`
+        : "View any user's profile in chat or enter a User ID below, then tap here.",
+      onPress() {
+        const target = importTargetId || lastViewedUser?.id || "";
+        if (!target) {
+          ui.toast("Enter a User ID below or open a user profile first.");
+          return;
+        }
+        void importUserProfile(target);
+      },
+    },
+    importUserId: {
+      type: "text",
+      title: "Import User ID",
+      description: "Optional Discord User ID (or <@id>) to import via the button above.",
+      default: importTargetId,
+      onChange(v) {
+        importTargetId = str(v).replace(/[<@!>]/g, "").trim();
       },
     },
     username: {
@@ -1687,51 +1714,295 @@ function redrawBoard() {
   }
 }
 
-async function openMobileSheetFallback() {
-  if (typeof ui.showSheet !== "function" && typeof ui.choose !== "function") return false;
+function isViewTreeDown(err) {
+  return /view tree is not up|not_drawn/i.test(String(err?.message ?? err ?? ""));
+}
+
+async function presentSheet({ title, text, options }) {
+  if (typeof ui.showSheet === "function") {
+    try {
+      const res = await ui.showSheet({ title, text, options });
+      viewTreeUnavailable = false;
+      return res;
+    } catch (err) {
+      if (isViewTreeDown(err)) {
+        viewTreeUnavailable = true;
+        err.viewTreeDown = true;
+        throw err;
+      }
+      log.debug(`${TAG} showSheet failed, trying choose: ${err?.message || err}`);
+    }
+  }
+  if (typeof ui.choose === "function") {
+    try {
+      const res = await ui.choose({ title, message: text, options });
+      viewTreeUnavailable = false;
+      return res;
+    } catch (err) {
+      if (isViewTreeDown(err)) {
+        viewTreeUnavailable = true;
+        err.viewTreeDown = true;
+        throw err;
+      }
+      const res = await ui.choose({ title, options });
+      viewTreeUnavailable = false;
+      return res;
+    }
+  }
+  throw new Error("no sheet UI available on this screen");
+}
+
+async function pickDecorationSheet(depth, seq) {
+  const choices = [
+    { label: "Clear decoration", value: "" },
+    ...AVATAR_DECORATIONS.slice(0, 12).map(d => ({
+      label: `${storedData.decorationAsset === d.id ? "✓ " : ""}${d.label}`,
+      value: d.id,
+    })),
+    { label: "← Back to Larp Editor", back: true },
+  ];
+  const idx = await presentSheet({
+    title: "Avatar Decoration",
+    text: `Current: ${AVATAR_DECORATIONS.find(d => d.id === storedData.decorationAsset)?.label || storedData.decorationAsset || "None"}`,
+    options: choices.map(c => c.label),
+  });
+  if (seq !== sheetSeq || typeof idx !== "number" || idx < 0 || !choices[idx]) return false;
+  const picked = choices[idx];
+  if (!picked.back) {
+    applyFieldSet("decoration", picked.value || "clear");
+  }
+  if (depth < 8) return openMobileSheetEditor({ depth: depth + 1, seq });
+  return true;
+}
+
+async function pickEffectSheet(depth, seq) {
+  const choices = [
+    { label: "Clear profile effect", value: "" },
+    ...PROFILE_EFFECTS.slice(0, 12).map(fx => ({
+      label: `${storedData.profileEffectId === fx.id ? "✓ " : ""}${fx.label}`,
+      value: fx.id,
+    })),
+    { label: "← Back to Larp Editor", back: true },
+  ];
+  const idx = await presentSheet({
+    title: "Profile Effect",
+    text: `Current: ${PROFILE_EFFECTS.find(e => e.id === storedData.profileEffectId)?.label || storedData.profileEffectId || "None"}`,
+    options: choices.map(c => c.label),
+  });
+  if (seq !== sheetSeq || typeof idx !== "number" || idx < 0 || !choices[idx]) return false;
+  const picked = choices[idx];
+  if (!picked.back) {
+    applyFieldSet("effect", picked.value || "clear");
+  }
+  if (depth < 8) return openMobileSheetEditor({ depth: depth + 1, seq });
+  return true;
+}
+
+async function toggleBadgesSheet(depth, seq) {
+  const curFlags = Number(storedData.badgeFlags) || 0;
+  const curCustom = new Set(Array.isArray(storedData.customBadgeIds) ? storedData.customBadgeIds : []);
+  const quickBadges = [
+    ...BADGES.slice(0, 8).map(b => ({
+      type: "official",
+      item: b,
+      label: `${(curFlags & b.flag) ? "✓ " : ""}${b.label}`,
+    })),
+    ...CUSTOM_BADGES.slice(0, 4).map(c => ({
+      type: "custom",
+      item: c,
+      label: `${curCustom.has(c.id) ? "✓ " : ""}${c.label}`,
+    })),
+    { type: "back", label: "← Back to Larp Editor" },
+  ];
+  const idx = await presentSheet({
+    title: "Quick Badges",
+    text: "Tap any badge to toggle it on your local profile.",
+    options: quickBadges.map(x => x.label),
+  });
+  if (seq !== sheetSeq || typeof idx !== "number" || idx < 0 || !quickBadges[idx]) return false;
+  const picked = quickBadges[idx];
+  if (picked.type === "official") {
+    storedData.badgeFlags = (curFlags & picked.item.flag)
+      ? (curFlags & ~picked.item.flag)
+      : (curFlags | picked.item.flag);
+    isEnabled = true;
+    persistData();
+    syncSettingsFromState();
+    refreshAllUi();
+  } else if (picked.type === "custom") {
+    if (curCustom.has(picked.item.id)) curCustom.delete(picked.item.id);
+    else curCustom.add(picked.item.id);
+    storedData.customBadgeIds = [...curCustom];
+    isEnabled = true;
+    persistData();
+    syncSettingsFromState();
+    refreshAllUi();
+  } else {
+    if (depth < 8) return openMobileSheetEditor({ depth: depth + 1, seq });
+    return true;
+  }
+  if (depth < 10) return toggleBadgesSheet(depth + 1, seq);
+  return true;
+}
+
+async function pickPresetSheet(depth, seq) {
+  const presetEntries = Object.entries(savedProfiles);
+  const choices = [
+    ...presetEntries.slice(0, 10).map(([k, p]) => ({ key: k, label: `Load: ${p.name}` })),
+    { back: true, label: "← Back to Larp Editor" },
+  ];
+  const idx = await presentSheet({
+    title: "Saved Larp Presets",
+    text: presetEntries.length ? `${presetEntries.length} saved profile preset(s).` : "No saved presets yet.",
+    options: choices.map(c => c.label),
+  });
+  if (seq !== sheetSeq || typeof idx !== "number" || idx < 0 || !choices[idx]) return false;
+  const picked = choices[idx];
+  if (picked.key) loadPreset(picked.key);
+  if (depth < 8) return openMobileSheetEditor({ depth: depth + 1, seq });
+  return true;
+}
+
+async function openMobileSheetEditor({ depth = 0, seq = null, fromSettings = false } = {}) {
+  if (depth === 0) seq = ++sheetSeq;
+  if (typeof ui.showSheet !== "function" && typeof ui.choose !== "function") {
+    viewTreeUnavailable = true;
+    if (fromSettings) {
+      settingsNote = "Editor sheet unavailable inside Settings; edit fields below or run /larp board in chat.";
+    }
+    syncSettingsNotice();
+    return false;
+  }
+
   const sections = buildBoardSections();
   const text = sections
     .filter(s => s.type === "text")
     .map(s => `${s.title}\n${s.text}`)
     .join("\n\n");
-  const options = [
-    isEnabled ? "Pause Larp" : "Enable Larp",
-    storedData.nitro ? "Turn Nitro OFF" : "Turn Nitro ON",
-    "Save Current Preset",
-    { label: "Reset Larp Profile", danger: true },
+
+  const nitroLabel = storedData.nitro
+    ? (NITRO_LEVELS[storedData.nitroLevel >= 0 ? storedData.nitroLevel : 0]?.label || "ON")
+    : "OFF";
+  const boostLabel = storedData.boostMonths >= 0 ? BOOST_LEVELS[storedData.boostMonths]?.label : "None";
+  const presetCount = Object.keys(savedProfiles).length;
+
+  const actions = [
+    {
+      label: isEnabled ? "Pause Larp" : "Enable Larp",
+      reopen: true,
+      run() {
+        isEnabled = !isEnabled;
+        persistData();
+        syncSettingsFromState();
+        refreshAllUi(isEnabled ? "Larp enabled." : "Larp paused.");
+      },
+    },
+    {
+      label: storedData.nitro ? "Turn Nitro OFF" : "Turn Nitro ON",
+      reopen: true,
+      run() {
+        storedData.nitro = !storedData.nitro;
+        persistData();
+        syncSettingsFromState();
+        refreshAllUi();
+      },
+    },
+    {
+      label: `Cycle Nitro Tier (${nitroLabel})`,
+      reopen: true,
+      run() {
+        const cur = Number.isInteger(storedData.nitroLevel) ? storedData.nitroLevel : -1;
+        const next = cur + 1 >= NITRO_LEVELS.length ? -1 : cur + 1;
+        storedData.nitroLevel = next;
+        if (next >= 0) storedData.nitro = true;
+        persistData();
+        syncSettingsFromState();
+        refreshAllUi();
+      },
+    },
+    {
+      label: `Cycle Boost Tier (${boostLabel})`,
+      reopen: true,
+      run() {
+        const cur = Number.isInteger(storedData.boostMonths) ? storedData.boostMonths : -1;
+        storedData.boostMonths = cur + 1 >= BOOST_LEVELS.length ? -1 : cur + 1;
+        persistData();
+        syncSettingsFromState();
+        refreshAllUi();
+      },
+    },
+    ...(lastViewedUser && !isMe(lastViewedUser.id) ? [{
+      label: `Import @${lastViewedUser.username || lastViewedUser.id}`,
+      reopen: true,
+      run: () => importUserProfile(lastViewedUser.id),
+    }] : []),
+    {
+      label: "Pick Avatar Decoration",
+      submenu: () => pickDecorationSheet(depth + 1, seq),
+    },
+    {
+      label: "Pick Profile Effect",
+      submenu: () => pickEffectSheet(depth + 1, seq),
+    },
+    {
+      label: "Toggle Quick Badges",
+      submenu: () => toggleBadgesSheet(depth + 1, seq),
+    },
+    {
+      label: "Save Current Preset",
+      reopen: true,
+      run() {
+        const name = saveCurrentAsPreset();
+        ui.toast(`Saved preset "${name}".`);
+      },
+    },
+    ...(presetCount ? [{
+      label: `Load Saved Preset (${presetCount})`,
+      submenu: () => pickPresetSheet(depth + 1, seq),
+    }] : []),
+    {
+      label: { label: "Reset Larp Profile", danger: true },
+      reopen: false,
+      run() { resetProfile(); },
+    },
   ];
+
   try {
-    let idx = -1;
-    if (typeof ui.showSheet === "function") {
-      idx = await ui.showSheet({ title: "Larp Profile Editor", text, options });
-    } else if (typeof ui.choose === "function") {
-      idx = await ui.choose({ title: "Larp Profile Editor", message: text, options });
-    }
-    if (idx === 0) {
-      isEnabled = !isEnabled;
-      persistData();
-      syncSettingsFromState();
-      refreshAllUi();
-    } else if (idx === 1) {
-      storedData.nitro = !storedData.nitro;
-      persistData();
-      syncSettingsFromState();
-      refreshAllUi();
-    } else if (idx === 2) {
-      const name = saveCurrentAsPreset();
-      ui.toast(`Saved preset "${name}".`);
-    } else if (idx === 3) {
-      resetProfile();
+    const idx = await presentSheet({
+      title: "Larp Profile Editor",
+      text,
+      options: actions.map(a => a.label),
+    });
+    if (seq !== sheetSeq) return true;
+    if (typeof idx !== "number" || idx < 0 || !actions[idx]) return true;
+    const picked = actions[idx];
+    if (picked.submenu) return await picked.submenu();
+    await picked.run();
+    if (picked.reopen && depth < 10 && seq === sheetSeq) {
+      return await openMobileSheetEditor({ depth: depth + 1, seq, fromSettings });
     }
     return true;
-  } catch {
+  } catch (err) {
+    viewTreeUnavailable = true;
+    if (fromSettings || isViewTreeDown(err)) {
+      settingsNote = "Editor sheet unavailable inside Settings; edit fields below or run /larp in chat.";
+    }
+    syncSettingsNotice();
     return false;
   }
 }
 
-function openBoard({ fromSettings = false } = {}) {
+async function openBoard({ fromSettings = false } = {}) {
   settingsNote = "";
   viewTreeUnavailable = false;
+  await ensureIdentity();
+
+  // On iOS and inside mobile Settings (rendered inside a modal/sheet), Sunbird
+  // has no active root navigator and ui.openPage logs "no active navigator".
+  if (phoenix.platform === "ios" || (MOBILE && fromSettings) || typeof ui.openPage !== "function") {
+    return await openMobileSheetEditor({ fromSettings });
+  }
+
   try {
     const handle = ui.openPage({ title: "Larp Profile Editor", sections: buildBoardSections() });
     if (handle) {
@@ -1743,16 +2014,7 @@ function openBoard({ fromSettings = false } = {}) {
     log.debug(`${TAG} openPage failed: ${err?.message || err}`);
   }
 
-  void openMobileSheetFallback().then(ok => {
-    if (!ok) {
-      viewTreeUnavailable = true;
-      if (fromSettings) {
-        settingsNote = "Editor sheet unavailable inside Settings; edit fields below or run /larp board in chat.";
-      }
-      syncSettingsNotice();
-    }
-  });
-  return false;
+  return await openMobileSheetEditor({ fromSettings });
 }
 
 function syncHeaderButton(show = S ? S.showHeaderButton !== false : true) {
@@ -1767,7 +2029,7 @@ function syncHeaderButton(show = S ? S.showHeaderButton !== false : true) {
       label: isSpoofingActive() ? "Larp (Active)" : "Larp",
       tint: isSpoofingActive() ? TINT_ACTIVE : undefined,
       onPress() {
-        openBoard();
+        void openBoard();
       },
     });
   } catch (err) {
@@ -1793,7 +2055,7 @@ function registerUiHooks() {
         label: "Larp Profile",
         tint: isSpoofingActive() ? TINT_ACTIVE : undefined,
         onPress() {
-          openBoard();
+          void openBoard();
         },
       });
       removers.push(accountButton);
@@ -1857,7 +2119,7 @@ function registerUiHooks() {
                 {
                   label: "Open Editor",
                   onPress() {
-                    openBoard();
+                    void openBoard();
                   },
                 },
                 {
@@ -2117,6 +2379,15 @@ function registerDiscordInterceptors() {
       if (profileMatch) {
         const raw = res.json();
         if (!raw) return;
+        if (profileMatch[1] === "@me" && !myId && raw.user?.id) {
+          captureRealUser(raw.user);
+        } else if (profileMatch[1] !== "@me" && raw.user?.id && !isMe(raw.user.id)) {
+          lastViewedUser = {
+            id: str(raw.user.id),
+            username: str(raw.user.username),
+            globalName: str(raw.user.global_name || raw.user.globalName),
+          };
+        }
         const patched = patchProfileResponse(raw, profileMatch[1]);
         if (patched !== raw) return { body: patched };
         return;
@@ -2131,9 +2402,20 @@ function registerDiscordInterceptors() {
       }
 
       const userMatch = /^\/users\/(\d+)$/.exec(clean);
-      if (userMatch && isMe(userMatch[1])) {
+      if (userMatch) {
         const raw = res.json();
-        if (!raw || !isSpoofingActive()) return;
+        if (!raw) return;
+        if (!isMe(userMatch[1])) {
+          if (raw.id) {
+            lastViewedUser = {
+              id: str(raw.id),
+              username: str(raw.username),
+              globalName: str(raw.global_name || raw.globalName),
+            };
+          }
+          return;
+        }
+        if (!isSpoofingActive()) return;
         return { body: patchUserObject(raw, false) };
       }
     }
@@ -2386,9 +2668,14 @@ function registerCommands() {
     async execute(args, ctx) {
       const sub = ctx.subcommand?.[0] || args.trim().split(/\s+/)[0] || "status";
       const opts = ctx.options || {};
+      if (!myId && ctx.currentUserId) {
+        myId = str(ctx.currentUserId);
+        loadActiveAccountState();
+        syncSettingsFromState();
+      }
 
       if (sub === "board") {
-        const opened = openBoard();
+        const opened = await openBoard();
         if (!opened) ctx.reply(buildSummaryLines().join("\n"));
         return;
       }
@@ -2536,6 +2823,42 @@ function registerCommands() {
 // Initialization & Unload
 // ---------------------------------------------------------------------------
 
+async function ensureIdentity({ fetchRemote = false } = {}) {
+  if (myId && realUser) return true;
+  try {
+    const me = await phoenix.discord?.me?.();
+    if (me && me.id) {
+      captureRealUser(me);
+      if (storedData.decorationAsset && /^\d+$/.test(storedData.decorationAsset)) {
+        void resolveCollectibleProduct(storedData.decorationAsset, "dec").then(() => refreshAllUi());
+      }
+      if (storedData.profileEffectId && /^\d+$/.test(storedData.profileEffectId)) {
+        void resolveCollectibleProduct(storedData.profileEffectId, "fx").then(() => refreshAllUi());
+      }
+      if (isSpoofingActive()) enqueueUserRefresh();
+      return true;
+    }
+  } catch {
+    // Wait for /users/@me fallback or READY
+  }
+  if (fetchRemote && typeof phoenix.discord?.get === "function") {
+    try {
+      const res = await phoenix.discord.get("/users/@me");
+      if (res?.ok && typeof res.json === "function") {
+        const me = await res.json();
+        if (me && me.id) {
+          captureRealUser(me);
+          if (isSpoofingActive()) enqueueUserRefresh();
+          return true;
+        }
+      }
+    } catch {
+      // Session not initialized yet
+    }
+  }
+  return !!myId;
+}
+
 async function boot() {
   loadActiveAccountState();
   syncSettingsFromState();
@@ -2552,14 +2875,13 @@ async function boot() {
       loadActiveAccountState();
       syncSettingsFromState();
       refreshAllUi();
-      void phoenix.discord?.me?.().then(u => {
-        if (u && (!myId || u.id === myId)) captureRealUser(u);
-      }).catch(() => {});
+      void ensureIdentity({ fetchRemote: true });
     });
   }
 
   phoenix.onUnload(() => {
     unloaded = true;
+    sheetSeq++;
     boardOpen = false;
     try { boardPage?.close?.(); } catch { }
     boardPage = null;
@@ -2576,20 +2898,15 @@ async function boot() {
     }
   });
 
-  try {
-    const me = await phoenix.discord?.me?.();
-    if (me && me.id) {
-      captureRealUser(me);
-      if (storedData.decorationAsset && /^\d+$/.test(storedData.decorationAsset)) {
-        void resolveCollectibleProduct(storedData.decorationAsset, "dec").then(() => refreshAllUi());
+  await ensureIdentity({ fetchRemote: true });
+  if (!myId && !unloaded && typeof phoenix.sleep === "function") {
+    void (async () => {
+      for (let i = 0; i < 4 && !myId && !unloaded; i++) {
+        await phoenix.sleep(3000);
+        if (unloaded || myId) break;
+        await ensureIdentity({ fetchRemote: true });
       }
-      if (storedData.profileEffectId && /^\d+$/.test(storedData.profileEffectId)) {
-        void resolveCollectibleProduct(storedData.profileEffectId, "fx").then(() => refreshAllUi());
-      }
-      if (isSpoofingActive()) enqueueUserRefresh();
-    }
-  } catch {
-    // Wait for READY / /users/@me if session isn't initialized yet
+    })();
   }
 
   log.info(`${TAG} loaded v${VERSION} on ${phoenix.platform}`);

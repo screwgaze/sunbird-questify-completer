@@ -12,7 +12,20 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = "0.0.0.0";
 const PLUGIN_PATH = path.join(ROOT, "questify-completer.js");
 const LARP_PATH = path.join(ROOT, "larp.js");
+const QUESTIFY_AUTOLOAD_PATH = path.join(ROOT, "questify-autoload.js");
+const LARP_AUTOLOAD_PATH = path.join(ROOT, "larp-autoload.js");
 const DIST_INDEX_PATH = path.join(ROOT, "dist", "external.json");
+
+const HOSTED_FILES = {
+  "/questify-completer.js": PLUGIN_PATH,
+  "/dist/questify-completer.js": PLUGIN_PATH,
+  "/larp.js": LARP_PATH,
+  "/dist/larp.js": LARP_PATH,
+  "/questify-autoload.js": QUESTIFY_AUTOLOAD_PATH,
+  "/dist/questify-autoload.js": QUESTIFY_AUTOLOAD_PATH,
+  "/larp-autoload.js": LARP_AUTOLOAD_PATH,
+  "/dist/larp-autoload.js": LARP_AUTOLOAD_PATH,
+};
 
 function readMetaFromFile(filePath) {
   const source = fs.readFileSync(filePath, "utf8");
@@ -38,6 +51,8 @@ function readPluginMeta() {
 function ensureIndex() {
   const questify = readMetaFromFile(PLUGIN_PATH);
   const larp = readMetaFromFile(LARP_PATH);
+  const questifyAuto = readMetaFromFile(QUESTIFY_AUTOLOAD_PATH);
+  const larpAuto = readMetaFromFile(LARP_AUTOLOAD_PATH);
   const index = [
     {
       name: "questify-completer",
@@ -49,6 +64,18 @@ function ensureIndex() {
       name: "larp",
       description: larp.header.description || "",
       sha256: larp.sha256,
+    },
+    {
+      name: "questify-autoload",
+      description: questifyAuto.header.description || "",
+      warning: "Live auto-loader: executes the latest questify-completer.js fetched from the configured website/GitHub URL.",
+      sha256: questifyAuto.sha256,
+    },
+    {
+      name: "larp-autoload",
+      description: larpAuto.header.description || "",
+      warning: "Live auto-loader: executes the latest larp.js fetched from the configured website/GitHub URL.",
+      sha256: larpAuto.sha256,
     },
   ];
   fs.mkdirSync(path.dirname(DIST_INDEX_PATH), { recursive: true });
@@ -546,7 +573,9 @@ const INDEX_HTML = `<!doctype html>
     <div class="links">
       <a href="/questify-completer.js" target="_blank">questify-completer.js</a>
       <a href="/larp.js" target="_blank">larp.js</a>
-      <a href="/dist/external.json" target="_blank">dist/external.json</a>
+      <a href="/questify-autoload.js" target="_blank">questify-autoload.js</a>
+      <a href="/larp-autoload.js" target="_blank">larp-autoload.js</a>
+      <a href="/external.json" target="_blank">external.json</a>
       <button id="btn-test" class="primary">Run All Tests</button>
     </div>
   </header>
@@ -554,8 +583,19 @@ const INDEX_HTML = `<!doctype html>
   <main>
     <div>
       <div class="card">
-        <h2>Plugin Header</h2>
+        <h2>Zero-Reupload Auto-Load</h2>
+        <div class="sub" style="margin-bottom:10px">Install once in Sunbird — scripts load live from this website automatically on every launch.</div>
+        <div class="row"><span>Questify Auto-Loader</span><button class="copy-btn" data-copy-path="/questify-autoload.js">Copy URL</button></div>
+        <div class="row"><span>Larp Auto-Loader</span><button class="copy-btn" data-copy-path="/larp-autoload.js">Copy URL</button></div>
+        <div class="row"><span>Sunbird Plugin Repo</span><button class="copy-btn" data-copy-path="/external.json">Copy Repo URL</button></div>
+        <div class="row"><span>GitHub Repo</span><code>screwgaze/sunbird-questify-completer</code></div>
+      </div>
+
+      <div class="card">
+        <h2>Plugin Info</h2>
         <div class="warn">Mock Sunbird sandbox below runs the real <code>questify-completer.js</code> plugin against an in-memory Discord quest server.</div>
+        <div class="row"><span>Questify</span><code id="ver-q">—</code></div>
+        <div class="row"><span>Larp</span><code id="ver-l">—</code></div>
         <div class="row"><span>Permissions</span><code id="perms"></code></div>
         <div class="row"><span>SHA-256</span><code id="sha" style="word-break:break-all;font-size:0.75rem"></code></div>
         <div class="row"><span>Header Button</span><span id="hdr-btn" class="pill">—</span></div>
@@ -705,9 +745,18 @@ const INDEX_HTML = `<!doctype html>
     async function boot() {
       const info = await req("/api/info");
       $("ver").textContent = "v" + (info.header.version || "");
+      $("ver-q").textContent = "v" + (info.header.version || "");
+      $("ver-l").textContent = "v" + (info.plugins?.larp?.header?.version || "");
       $("desc").textContent = info.header.description || "";
       $("perms").textContent = info.header.permissions || "";
       $("sha").textContent = info.sha256;
+      document.querySelectorAll(".copy-btn").forEach(btn => {
+        btn.onclick = async () => {
+          const full = window.location.origin + btn.dataset.copyPath;
+          try { await navigator.clipboard.writeText(full); btn.textContent = "Copied!"; setTimeout(() => { btn.textContent = "Copy URL"; }, 1200); }
+          catch { btn.textContent = full; }
+        };
+      });
       render(await req("/api/sandbox/state"));
     }
 
@@ -757,30 +806,47 @@ const INDEX_HTML = `<!doctype html>
 
 const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
+  const isHeadOrGet = req.method === "GET" || req.method === "HEAD";
 
   try {
-    if (req.method === "GET" && urlPath === "/") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      return res.end(INDEX_HTML);
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+      });
+      return res.end();
     }
-    if (req.method === "GET" && urlPath === "/health") {
+    if (isHeadOrGet && urlPath === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(req.method === "HEAD" ? undefined : INDEX_HTML);
+    }
+    if (isHeadOrGet && urlPath === "/health") {
       return sendJson(res, 200, { ok: true });
     }
-    if (req.method === "GET" && urlPath === "/questify-completer.js") {
-      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
-      return res.end(fs.readFileSync(PLUGIN_PATH, "utf8"));
+    if (isHeadOrGet && HOSTED_FILES[urlPath]) {
+      const body = fs.readFileSync(HOSTED_FILES[urlPath], "utf8");
+      res.writeHead(200, {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+      });
+      return res.end(req.method === "HEAD" ? undefined : body);
     }
-    if (req.method === "GET" && urlPath === "/larp.js") {
-      res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
-      return res.end(fs.readFileSync(LARP_PATH, "utf8"));
-    }
-    if (req.method === "GET" && urlPath === "/dist/external.json") {
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      return res.end(ensureIndex());
+    if (isHeadOrGet && (urlPath === "/external.json" || urlPath === "/dist/external.json")) {
+      const body = ensureIndex();
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+      });
+      return res.end(req.method === "HEAD" ? undefined : body);
     }
     if (req.method === "GET" && urlPath === "/api/info") {
       const { header, sha256, bytes } = readPluginMeta();
       const larp = readMetaFromFile(LARP_PATH);
+      const qAuto = readMetaFromFile(QUESTIFY_AUTOLOAD_PATH);
+      const lAuto = readMetaFromFile(LARP_AUTOLOAD_PATH);
       return sendJson(res, 200, {
         header,
         sha256,
@@ -788,6 +854,8 @@ const server = http.createServer(async (req, res) => {
         plugins: {
           "questify-completer": { header, sha256, bytes },
           larp: { header: larp.header, sha256: larp.sha256, bytes: larp.bytes },
+          "questify-autoload": { header: qAuto.header, sha256: qAuto.sha256, bytes: qAuto.bytes },
+          "larp-autoload": { header: lAuto.header, sha256: lAuto.sha256, bytes: lAuto.bytes },
         },
       });
     }

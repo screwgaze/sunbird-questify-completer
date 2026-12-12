@@ -19,6 +19,16 @@ const PLUGINS = [
     name: "larp",
     file: "larp.js",
   },
+  {
+    name: "questify-autoload",
+    file: "questify-autoload.js",
+    warning: "Live auto-loader: executes the latest questify-completer.js fetched from the configured website/GitHub URL.",
+  },
+  {
+    name: "larp-autoload",
+    file: "larp-autoload.js",
+    warning: "Live auto-loader: executes the latest larp.js fetched from the configured website/GitHub URL.",
+  },
 ];
 
 function buildEntry(def) {

@@ -1,6 +1,6 @@
 {
   "name": "sunbird-questify-completer",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "private": true,
   "description": "Auto-completes Discord quests in Sunbird (desktop and mobile)",
   "license": "GPL-3.0-or-later",
@@ -8,7 +8,7 @@
     "dev": "node server.js",
     "build": "node tools/make-index.js",
     "start": "node server.js",
-    "lint": "node --check questify-completer.js && node --check larp.js && node --check test/harness.js && node --check test/larp.test.js && node --check tools/make-index.js && node --check server.js",
+    "lint": "node --check questify-completer.js && node --check larp.js && node --check questify-autoload.js && node --check larp-autoload.js && node --check test/harness.js && node --check test/larp.test.js && node --check tools/make-index.js && node --check server.js",
     "test": "node test/harness.js questify-completer.js && node test/larp.test.js larp.js",
     "index": "node tools/make-index.js"
   }

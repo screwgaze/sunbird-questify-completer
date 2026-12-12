@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.4.1
+// @version 3.5.0
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.4.1";
+const VERSION = "3.5.0";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -97,6 +97,14 @@ function buildSettingsSchema() {
       default: false,
       onChange(on) { runtimeUnlocked = !!on; if (on) scan("settings"); else stopAll("locked"); syncSettingsBoard(true); },
     },
+    boardPreview: {
+      type: "notice",
+      title: boardInfo.title,
+      description: boardInfo.description,
+    },
+    board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
+    runUncompleted: { type: "button", title: "Complete uncompleted quests now", onPress() { runUncompletedNow(); } },
+    claimReady: { type: "button", title: "Claim finished quests", onPress() { claimReadyNow(); } },
     autoComplete: {
       type: "switch",
       title: "Auto-complete",
@@ -182,14 +190,6 @@ function buildSettingsSchema() {
       description: "When a quest finishes or fails. Tapping one opens the Quests board.",
       default: true,
     },
-    board: { type: "button", title: "Open Quests board", onPress() { openBoard("settings"); } },
-    runUncompleted: { type: "button", title: "Complete uncompleted quests now", onPress() { runUncompletedNow(); } },
-    claimReady: { type: "button", title: "Claim finished quests", onPress() { claimReadyNow(); } },
-    boardPreview: {
-      type: "notice",
-      title: boardInfo.title,
-      description: boardInfo.description,
-    },
     ...(MOBILE ? {
       mobileTip: {
         type: "notice",
@@ -271,7 +271,7 @@ let suspendedUntil = 0; // quest-access suspension, ms since epoch
 let suspendedFlag = false;
 let globalRateLimitUntil = 0;
 let forceDesktopUA = MOBILE;
-let useDesktopSuperProps = false;
+let useDesktopSuperProps = MOBILE;
 let runtimeUnlocked = false;
 let viewTreeUnavailable = false;
 let settingsNote = "";
@@ -637,26 +637,34 @@ function pickExecutablePath(executables, appName) {
   return `C:\\Program Files\\${rel}`;
 }
 
+function fallbackExecutablePath(appName) {
+  const cleanName = String(appName || "").replace(/[^\w\s-]/g, "").trim();
+  if (!cleanName) return null;
+  const exe = cleanName.toLowerCase().replace(/\s+/g, "_") + ".exe";
+  return `C:\\Program Files\\${cleanName}\\${exe}`;
+}
+
 async function resolveExecutablePath(appId, fallbackName, e) {
   if (!appId) return null;
   if (appExeCache.has(appId)) return appExeCache.get(appId);
   try {
     const apps = await api("GET", `/applications/public?application_ids=${encodeURIComponent(appId)}`, null, e, { attempts: 1 });
     const app = Array.isArray(apps) ? apps[0] : null;
-    const exePath = pickExecutablePath(app?.executables, app?.name ?? fallbackName);
+    const exePath = pickExecutablePath(app?.executables, app?.name ?? fallbackName) || fallbackExecutablePath(app?.name ?? fallbackName);
     appExeCache.set(appId, exePath);
     return exePath;
   } catch (err) {
     if (err instanceof Stopped) throw err;
-    appExeCache.set(appId, null);
-    return null;
+    const fallback = fallbackExecutablePath(fallbackName);
+    appExeCache.set(appId, fallback);
+    return fallback;
   }
 }
 
 function heartbeatHeaders() {
   if (!forceDesktopUA && !useDesktopSuperProps) return undefined;
   return {
-    ...(forceDesktopUA ? { "User-Agent": DESKTOP_UA } : {}),
+    ...(forceDesktopUA ? { "User-Agent": DESKTOP_UA, "X-Discord-Locale": "en-US" } : {}),
     ...(useDesktopSuperProps ? { "X-Super-Properties": DESKTOP_SUPER_PROPS } : {}),
   };
 }
@@ -666,22 +674,25 @@ async function sendHeartbeat(questId, payload, e) {
     return await post(`/quests/${questId}/heartbeat`, payload, e, { headers: heartbeatHeaders() });
   } catch (err) {
     if (err instanceof Stopped) throw err;
-    if (err?.status === 401 && (!forceDesktopUA || !useDesktopSuperProps)) {
-      forceDesktopUA = true;
-      useDesktopSuperProps = true;
-      log.info(TAG, "retrying quest heartbeat with desktop Electron headers after HTTP 401");
+    if (err?.status === 401) {
+      if (!forceDesktopUA || !useDesktopSuperProps) {
+        forceDesktopUA = true;
+        useDesktopSuperProps = true;
+        log.info(TAG, "retrying quest heartbeat with desktop Electron headers after HTTP 401");
+      } else {
+        // Fallback once without overriding X-Super-Properties in case session properties work better
+        useDesktopSuperProps = false;
+        log.info(TAG, "retrying quest heartbeat with desktop User-Agent after HTTP 401");
+      }
       try {
         return await post(`/quests/${questId}/heartbeat`, payload, e, { headers: heartbeatHeaders() });
       } catch (err2) {
         if (err2 instanceof Stopped) throw err2;
         if (err2?.status === 401) {
-          throw new Permanent("Discord rejected game heartbeat (HTTP 401): host network layer may override desktop User-Agent");
+          throw new Permanent("Discord rejected game heartbeat (HTTP 401): desktop headers rejected on this build");
         }
         throw err2;
       }
-    }
-    if (err?.status === 401) {
-      throw new Permanent("Discord rejected game heartbeat (HTTP 401): host network layer may override desktop User-Agent");
     }
     throw err;
   }
@@ -1169,13 +1180,21 @@ async function runUncompletedNow() {
     ui.toast("Unlocked — checking for uncompleted quests…");
     syncSettingsBoard(true);
   }
+  await ensureAccountId();
   await scan("settings", true);
+  // Explicit manual press: enable any disabled quest categories (Games / Activities) that have waiting quests
+  const disabledKinds = [...new Set(byColumn().needs.filter(e => e.reason === "typeOff" && TYPE_SETTING[e.kind]).map(e => e.kind))];
+  for (const kind of disabledKinds) enableType(kind);
+
   const { todo, needs } = byColumn();
   const unacceptedCount = needs.filter(e => e.reason === "notAccepted").length;
   const queued = completeAll({ includeUnaccepted: false });
   if (queued > 0 || todo.some(isActive)) {
-    const top = current() ?? todo[0];
-    settingsNote = top ? `Prioritizing ${top.name} (${pct(top)}%)` : `Queued ${queued} uncompleted quest${queued === 1 ? "" : "s"}`;
+    const alsoAccepted = unacceptedCount > 0 ? completeAll({ includeUnaccepted: true }) : 0;
+    const top = current() ?? byColumn().todo[0];
+    settingsNote = top
+      ? `Prioritizing ${top.name} (${pct(top)}%)${alsoAccepted ? ` (+${alsoAccepted} accepted)` : ""}`
+      : `Queued ${queued + alsoAccepted} uncompleted quest${queued + alsoAccepted === 1 ? "" : "s"}`;
     ui.toast(settingsNote);
   } else if (unacceptedCount > 0) {
     const accepted = completeAll({ includeUnaccepted: true });
@@ -1594,8 +1613,9 @@ const SHEET_PAGE_SIZE = 8;
 async function openMobileSheet(depth = 0, offset = 0, seq = null) {
   if (depth === 0) {
     seq = ++sheetSeq;
+    await ensureAccountId();
     if (isUnlocked() && !entries.size) {
-      scan("sheet").catch(() => {});
+      await Promise.race([scan("sheet").catch(() => false), phoenix.sleep(1500)]);
     }
   }
   const { claim: toClaim, todo, needs } = byColumn();
@@ -1675,15 +1695,16 @@ async function openBoardAsync(from = "board", replyFn = null) {
       if (from === "settings" && treeDown) {
         log.info(TAG, "sheet overlay unavailable from Settings (view tree not up); refreshing inline Quests board");
         settingsNote = entries.size
-          ? "Board updated below (popup sheet needs a chat screen open)."
+          ? "Board updated above (popup sheet needs a chat screen open)."
           : isUnlocked()
-            ? "Scanning Discord quests into the inline board below…"
-            : "Turn on “I understand the risk” or tap “Complete uncompleted quests now” below.";
+            ? "Scanning Discord quests into the inline board…"
+            : "Turn on “I understand the risk” or tap “Complete uncompleted quests now” above.";
         syncSettingsBoard(true);
         if (isUnlocked()) {
+          await ensureAccountId();
           await scan("settings");
           settingsNote = entries.size
-            ? `Refreshed ${entries.size} quests into the inline board below.`
+            ? `Refreshed ${entries.size} quests into the inline board.`
             : "No active quests returned yet — open Discord's Quests tab once, then tap again.";
           syncSettingsBoard(true);
         }
@@ -1694,7 +1715,7 @@ async function openBoardAsync(from = "board", replyFn = null) {
         replyFn(statusText());
         return false;
       }
-      if (from !== "settings" && !treeDown && typeof ui.openPage === "function") {
+      if (from !== "settings" && phoenix.platform !== "ios" && !treeDown && typeof ui.openPage === "function") {
         try {
           page = ui.openPage({ title: "Quests", sections: boardSections() });
           if (page) return true;
@@ -1846,9 +1867,33 @@ phoenix.discord.onResponse({ method: "GET", pathPrefix: "/quests/@me" }, async r
 async function learnAccount() {
   try {
     const me = await phoenix.discord.me();
-    boosted = Number(me?.premium_type) > 0;
-    return me?.id ? String(me.id) : null;
-  } catch { return null; }
+    if (me?.id) {
+      boosted = Number(me.premium_type) > 0;
+      return String(me.id);
+    }
+  } catch { /* fall through */ }
+  try {
+    const res = await phoenix.discord.get("/users/@me");
+    if (res?.ok) {
+      const me = await readJson(res);
+      if (me?.id) {
+        boosted = Number(me.premium_type) > 0;
+        return String(me.id);
+      }
+    }
+  } catch { /* wait for session */ }
+  return null;
+}
+
+async function ensureAccountId() {
+  if (uid) return uid;
+  const id = await learnAccount();
+  if (id && uid === null) {
+    uid = id;
+    for (const e of entries.values()) e.uid = id;
+    blockedUntil = Math.max(blockedUntil, Number(phoenix.storage.get(key("blockedUntil"))) || 0);
+  }
+  return uid;
 }
 
 function resetForAccount(newUid) {
@@ -1858,7 +1903,7 @@ function resetForAccount(newUid) {
   latest.clear();
   appExeCache.clear();
   forceDesktopUA = MOBILE;
-  useDesktopSuperProps = false;
+  useDesktopSuperProps = MOBILE;
   runtimeUnlocked = false;
   busy = false;
   uid = newUid;

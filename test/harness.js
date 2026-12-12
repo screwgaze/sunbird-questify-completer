@@ -1044,6 +1044,83 @@ const SUNBIRD_PERMISSIONS = ["gateway", "rewrite", "gateway-send", "discord", "d
     assert.ok(st(w, "2").claimed_at, "claimReady button claimed finished quest from Settings");
   });
 
+  await test("iOS game quests send desktop User-Agent, X-Super-Properties, and fallback exe path on first heartbeat (zero 401s)", async () => {
+    const q = quest("1", { task: "PLAY_ON_DESKTOP", target: 60, enrolledAgo: 0, app: "90055", name: "Capcom Holiday" });
+    const w = makeWorld({
+      platform: "ios",
+      quests: [q],
+      settings: { ...ON, types: ["play"] },
+      requireElectronOnHeartbeat: true,
+      requireSuperPropsOnHeartbeat: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at, "completed without hitting 401");
+    const hb = posts(w, /\/quests\/1\/heartbeat/);
+    assert.ok(hb.length > 0 && hb.every(r => /Electron\//.test(r.headers["User-Agent"] ?? "") && typeof r.headers["X-Super-Properties"] === "string"));
+    assert.strictEqual(hb[0].body.executable_path, "C:\\Program Files\\Capcom Holiday\\capcom_holiday.exe");
+    assert.ok(!w.notes.some(n => n.title === "Quest failed"), "no failed quest notification on first heartbeat");
+  });
+
+  await test("pressing Complete uncompleted quests now enables paused Game/Activity types and prioritizes them", async () => {
+    const game = quest("1", { task: "PLAY_ON_DESKTOP", target: 60, enrolledAgo: 0, app: "90077", name: "Uncompleted Game" });
+    game.user_status.progress = { PLAY_ON_DESKTOP: { value: 30 } };
+    const w = makeWorld({
+      platform: "ios",
+      quests: [game],
+      settings: { unlocked: false }, // types defaults to ["video"] only
+      requireElectronOnHeartbeat: true,
+      requireSuperPropsOnHeartbeat: true,
+    });
+    w.pressSetting("runUncompleted");
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at, "manual runUncompleted enabled Games and completed the uncompleted quest");
+  });
+
+  await test("questify-autoload fetches questify-completer.js from website, caches it, executes & reloads cleanly", async () => {
+    const path = require("path");
+    const loaderCode = fs.readFileSync(path.join(path.dirname(process.argv[2]), "questify-autoload.js"), "utf8");
+    const storage = new Map();
+    const unloads = [];
+    const fetchUrls = [];
+    let latestSchema = null;
+    const fakePhoenix = {
+      platform: "ios",
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      settings: {
+        define(s) {
+          latestSchema = s;
+          const o = {};
+          for (const k of Object.keys(s)) Object.defineProperty(o, k, { get: () => s[k].default, enumerable: true });
+          return o;
+        },
+      },
+      storage: {
+        get: k => (storage.has(k) ? JSON.parse(storage.get(k)) : undefined),
+        set: (k, v) => storage.set(k, JSON.stringify(v)),
+        delete: k => storage.delete(k),
+        keys: () => [...storage.keys()],
+      },
+      ui: { toast() {}, notify: () => () => {}, addHeaderButton: () => () => {} },
+      commands: { register: () => () => {}, list: () => [] },
+      sleep: ms => new Promise(resolve => { const t = setTimeout(resolve, Math.min(ms, 200)); t.unref?.(); }),
+      onUnload: fn => unloads.push(fn),
+      onAccountSwitch: () => {},
+      fetch: async url => {
+        fetchUrls.push(url);
+        return { ok: true, status: 200, text: async () => PLUGIN };
+      },
+      discord: { me: async () => ({ id: "1000", premium_type: 0 }), get: async () => ({ ok: true, json: async () => ({ quests: [] }) }), onResponse: () => () => {} },
+    };
+    const ctx = vm.createContext({ phoenix: fakePhoenix, console });
+    vm.runInContext(loaderCode, ctx, { filename: "questify-autoload.js" });
+    for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r));
+    assert.ok(fetchUrls.some(u => u.includes("questify-completer.js")), "fetched questify-completer.js from website");
+    assert.ok(latestSchema && latestSchema.unlocked && latestSchema._autoloadReload, "merged remote settings with autoload controls");
+    assert.ok(storage.has("autoload:questify:cache"), "cached remote script for offline startup");
+    for (const fn of unloads) fn();
+  });
+
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");
   process.exit(failures ? 1 : 0);
 })();

@@ -26,6 +26,8 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
   let unloadFn = null;
   let switchFn = null;
   let page = null;
+  let openPageCalls = 0;
+  let sheets = [];
   let headerButton = null;
   let accountButton = null;
   let currentMe = me ? { ...me } : null;
@@ -149,6 +151,7 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
         return () => removersCalled.push(`msg:${opts.label}`);
       },
       openPage: opts => {
+        openPageCalls++;
         if (failOpenPage) throw new Error("open_page: no active navigator");
         page = { ...opts, open: true };
         return {
@@ -158,11 +161,13 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
       },
       showSheet: async opts => {
         if (failViewTree) throw new Error("Error: Phoenix's view tree is not up yet");
-        return typeof sheetChoice === "function" ? sheetChoice(opts) : sheetChoice;
+        sheets.push(opts);
+        return typeof sheetChoice === "function" ? sheetChoice(opts, sheets.length) : sheetChoice;
       },
       choose: async opts => {
         if (failViewTree) throw new Error("Error: Phoenix's view tree is not up yet");
-        return typeof sheetChoice === "function" ? sheetChoice(opts) : sheetChoice;
+        sheets.push(opts);
+        return typeof sheetChoice === "function" ? sheetChoice(opts, sheets.length) : sheetChoice;
       },
     },
     commands: {
@@ -182,6 +187,9 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
     discord: {
       me: async () => currentMe ? { ...currentMe } : null,
       get: async p => {
+        if (p === "/users/@me" && currentMe) {
+          return { status: 200, ok: true, json: async () => ({ ...currentMe }) };
+        }
         const cp = /^\/collectibles-products\/(\d+)$/.exec(p);
         if (cp && collectibleProducts[cp[1]]) {
           return { status: 200, ok: true, json: async () => collectibleProducts[cp[1]] };
@@ -283,6 +291,8 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
     unload: () => unloadFn?.(),
     get schema() { return schema; },
     get page() { return page; },
+    get openPageCalls() { return openPageCalls; },
+    get sheets() { return sheets; },
     get headerButton() { return headerButton; },
     get accountButton() { return accountButton; },
     get enqueued() { return enqueued; },
@@ -293,6 +303,7 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
     get messageActions() { return messageActions; },
     get toasts() { return toasts; },
     get logs() { return logs; },
+    setMe(nextMe) { currentMe = nextMe ? { ...nextMe } : null; },
   };
 }
 
@@ -503,6 +514,89 @@ async function test(name, fn) {
     w.unload();
     assert.ok(w.removersCalled.length >= 3);
     assert.ok(w.enqueued.some(e => e.sig === "userUpdate" && e.payload.username === "realuser"));
+  });
+
+  await test("iOS openBoard never calls ui.openPage, edits profile via multi-step sheet, and imports last viewed profile", async () => {
+    let step = 0;
+    const w = makeWorld({
+      platform: "ios",
+      me: null, // Simulate cold start before phoenix.discord.me() is populated
+      failOpenPage: false, // Even though openPage exists synchronously, iOS must NOT call it
+      sheetChoice: opts => {
+        step++;
+        if (step === 1) return opts.options.indexOf("Turn Nitro ON");
+        return -1;
+      },
+    });
+    await w.flush();
+
+    // Recover identity via /users/@me/profile response AND capture last viewed user 2000
+    w.interceptResponse("GET", "/users/@me/profile", {
+      user: { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav", public_flags: 0 },
+      user_profile: {},
+    });
+    w.interceptResponse("GET", "/users/2000/profile", {
+      user: { id: "2000", username: "hisako", global_name: "Hisako", avatar: "av2" },
+      user_profile: {},
+    });
+
+    await w.setSetting("username", "mobile_larp");
+    w.headerButton.onPress();
+    await w.flush();
+    assert.strictEqual(w.openPageCalls, 0, "iOS never calls openPage (zero open_page: no active navigator)");
+    assert.ok(w.sheets.length >= 2, `opened interactive sheet editor on iOS (${w.sheets.length} sheets)`);
+
+    // Import via Settings ID input button
+    w.schema.importUserId.onChange("<@2000>");
+    w.schema.importLastViewed.onPress();
+    await w.flush();
+    const prof = w.interceptResponse("GET", "/users/@me/profile", {
+      user: { id: "1000", username: "realuser", global_name: "Real Name" },
+      user_profile: {},
+    }).body;
+    assert.strictEqual(prof.user.username, "hisako");
+    assert.strictEqual(prof.premium_type, 2);
+  });
+
+  await test("larp-autoload fetches larp.js from website, caches it, executes with gateway hooks, and unloads cleanly", async () => {
+    const path = require("path");
+    const loaderCode = fs.readFileSync(path.join(path.dirname(process.argv[2] || "larp.js"), "larp-autoload.js"), "utf8");
+    const storage = new Map();
+    const hooks = [];
+    const unloads = [];
+    let latestSchema = null;
+    const fakePhoenix = {
+      platform: "ios",
+      gateway: { ready: { __sig: "ready" }, userUpdate: { __sig: "userUpdate" }, enqueue() {} },
+      hook: (sig, h) => hooks.push({ sig, h }),
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      settings: {
+        define(s) {
+          latestSchema = s;
+          const o = {};
+          for (const k of Object.keys(s)) Object.defineProperty(o, k, { get: () => s[k].default, enumerable: true });
+          return o;
+        },
+      },
+      storage: {
+        get: k => (storage.has(k) ? JSON.parse(storage.get(k)) : undefined),
+        set: (k, v) => storage.set(k, JSON.stringify(v)),
+        delete: k => storage.delete(k),
+        keys: () => [...storage.keys()],
+      },
+      ui: { toast() {}, addHeaderButton: () => () => {}, showSheet: async () => -1 },
+      commands: { register: () => () => {}, list: () => [] },
+      onUnload: fn => unloads.push(fn),
+      onAccountSwitch: () => {},
+      fetch: async () => ({ ok: true, status: 200, text: async () => PLUGIN }),
+      discord: { me: async () => ({ id: "1000", username: "real" }), get: async () => ({ ok: false }), onResponse: () => () => {} },
+    };
+    vm.runInNewContext(loaderCode, { phoenix: fakePhoenix, console }, { filename: "larp-autoload.js" });
+    for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r));
+    assert.ok(latestSchema && latestSchema.enabled && latestSchema._autoloadReload, "merged Larp settings with autoload controls");
+    assert.ok(hooks.length > 0, "registered gateway hooks from live loaded larp.js");
+    assert.ok(storage.has("autoload:larp:cache"), "cached remote larp.js for offline startup");
+    for (const fn of unloads) fn();
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

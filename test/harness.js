@@ -9,13 +9,14 @@ const PLUGIN = fs.readFileSync(process.argv[2], "utf8");
 const T0 = Date.parse("2026-12-11T12:00:00Z");
 const iso = ms => new Date(ms).toISOString();
 
-function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], premium = 0 }) {
+function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = null, suspendedUntil = null, inject = {}, grants = [], ageGated = [], acfCountsIt = true, dms = [{ id: "555", type: 1 }], guilds = [], guildChannels = {}, premium = 0, stallHeartbeat = false, asyncJson = false, noOpenPage = false, sheetChoice = -1 }) {
   let now = T0;
   const timers = [];
   const log = [];
   const requests = [];
   const fetches = [];
   const notes = [];
+  const sheets = [];
   const storage = new Map();
   const buttons = { serverList: [], header: [], panels: [] };
   let page = null;
@@ -27,16 +28,29 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   const grantList = grants.map(g => ({ ...g }));
 
   const server = new Map(quests.map(q => [q.id, q]));
-  const reply = (status, body) => ({ status, ok: status >= 200 && status < 300, text: () => JSON.stringify(body), json: () => body });
-  const taskOf = q => Object.keys(q.config.task_config_v2.tasks)[0];
+  const reply = (status, body) => ({
+    status,
+    ok: status >= 200 && status < 300,
+    text: () => (asyncJson ? Promise.resolve(JSON.stringify(body)) : JSON.stringify(body)),
+    json: () => (asyncJson ? Promise.resolve(body) : body),
+  });
+  const tasksOf = q => q.config.task_config_v2?.tasks ?? q.config.task_config?.tasks ?? {};
+  const taskOf = q => Object.keys(tasksOf(q))[0];
 
   function handle(method, path, body) {
     requests.push({ at: now, method, path, body, user: currentUser });
     if (method === "GET" && path === "/quests/@me") {
       if (currentUser !== "1000") return reply(200, { quests: [], quest_enrollment_blocked_until: null });
-      return reply(200, { quests: [...server.values()].map(q => JSON.parse(JSON.stringify(q))), quest_enrollment_blocked_until: blockedUntil });
+      return reply(200, {
+        quests: [...server.values()].map(q => JSON.parse(JSON.stringify(q))),
+        quest_enrollment_blocked_until: blockedUntil,
+        quest_access_suspended_until: suspendedUntil,
+      });
     }
     if (method === "GET" && path === "/users/@me/channels") return reply(200, dms);
+    if (method === "GET" && path === "/users/@me/guilds") return reply(200, guilds);
+    const gc = /^\/guilds\/(\w+)\/channels$/.exec(path);
+    if (method === "GET" && gc) return reply(200, guildChannels[gc[1]] ?? []);
     if (method === "GET" && path === "/oauth2/tokens") return reply(200, grantList.map(g => ({ ...g })));
     if (method === "DELETE" && path.startsWith("/oauth2/tokens/")) {
       const id = path.split("/").pop();
@@ -64,7 +78,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
     if (failOnce[action]) { const f = failOnce[action]; delete failOnce[action]; return reply(f.status, f.body); }
     const s = (q.user_status ??= {});
     const task = taskOf(q);
-    const t = q.config.task_config_v2.tasks[task];
+    const t = tasksOf(q)[task];
     s.progress ??= {};
     switch (action) {
       case "enroll":
@@ -81,10 +95,14 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
       }
       case "heartbeat": {
         if (!s.enrolled_at) return reply(400, { message: "not enrolled" });
-        if (task === "PLAY_ACTIVITY" && body.stream_key !== `call:${dms[0]?.id}:1`) return reply(400, { message: "bad stream key" });
+        if (task === "PLAY_ACTIVITY") {
+          const expectedDm = dms[0]?.id ? `call:${dms[0].id}:1` : null;
+          const validGuild = /^guild:\w+:\w+:\w+$/.test(body.stream_key || "");
+          if ((expectedDm && body.stream_key !== expectedDm) || (!expectedDm && !validGuild)) return reply(400, { message: "bad stream key" });
+        }
         if (task.startsWith("PLAY_ON_") && body.application_id !== t.applications?.[0]?.id) return reply(400, { message: "wrong application" });
         if (task === "ACHIEVEMENT_IN_ACTIVITY") return reply(403, { message: "validated by the activity" });
-        if (s._last) {
+        if (!stallHeartbeat && s._last) {
           const v = Math.min(t.target, (s.progress[task]?.value ?? 0) + Math.min((now - s._last) / 1000, 30));
           s.progress[task] = { value: v };
           if (v >= t.target && !s.completed_at) s.completed_at = iso(now);
@@ -167,8 +185,20 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
         handle.update = p => { h.current = p; h.history.push(p); };
         return handle;
       },
-      openPage: o => { page = { ...o, open: true }; const p = page; return { close: () => { p.open = false; } }; },
-      showSheet: async () => -1,
+      openPage: o => {
+        if (noOpenPage) throw new Error("openPage not supported");
+        page = { ...o, open: true };
+        const p = page;
+        const handle = {
+          close: () => { p.open = false; },
+          update: next => { Object.assign(p, next); },
+        };
+        return handle;
+      },
+      showSheet: async opts => {
+        sheets.push(opts);
+        return typeof sheetChoice === "function" ? sheetChoice(opts) : sheetChoice;
+      },
     },
     commands: { register: c => { command = c; return () => {}; }, list: () => [] },
     sleep: ms => new Promise(resolve => timers.push({ at: now + ms, resolve })),
@@ -189,7 +219,7 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
   const flush = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
 
   return {
-    phoenix, server, requests, fetches, log, notes, storage, overrides, buttons, grantList,
+    phoenix, server, requests, fetches, log, notes, sheets, storage, overrides, buttons, grantList,
     get now() { return now; },
     get page() { return page; },
     async advanceUntil(pred, maxMs) {
@@ -679,6 +709,103 @@ const SUNBIRD_PERMISSIONS = ["gateway", "rewrite", "gateway-send", "discord", "d
     w.setting("types", ["video", "play"]);
     await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
     assert.ok(st(w, "1").completed_at);
+  });
+
+  await test("mobile PLAY_ACTIVITY falls back to a guild voice channel when user has no DMs", async () => {
+    const w = makeWorld({
+      platform: "android",
+      quests: [quest("1", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002" })],
+      settings: { ...ON, types: ["activity"] },
+      dms: [],
+      guilds: [{ id: "888" }],
+      guildChannels: { "888": [{ id: "999", type: 2 }] },
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at);
+    const hb = posts(w, /heartbeat/);
+    assert.ok(hb.length > 0 && hb.every(r => r.body.stream_key === "guild:888:999:1000" && r.body.application_id === "70002"));
+  });
+
+  await test("mobile ACHIEVEMENT_IN_ACTIVITY uses integration_type=1 OAuth and async JSON", async () => {
+    const w = makeWorld({
+      platform: "ios",
+      quests: [quest("1", { task: "ACHIEVEMENT_IN_ACTIVITY", target: 1, enrolledAgo: 0, app: "70001" })],
+      settings: { ...ON, types: ["activity"] },
+      asyncJson: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 600e3);
+    await w.advance(10e3);
+    assert.ok(st(w, "1").completed_at);
+    const authPost = posts(w, /\/oauth2\/authorize/)[0];
+    assert.strictEqual(authPost.body.integration_type, 1);
+    assert.ok(/applications\.commands/.test(authPost.path));
+    assert.ok(/platform=mobile/.test(w.fetches[0].init.headers.Referer));
+    assert.strictEqual(w.grantList.length, 0);
+  });
+
+  await test("stalled game heartbeats fail cleanly instead of looping forever", async () => {
+    const w = makeWorld({
+      platform: "android",
+      quests: [quest("1", { task: "PLAY_ON_DESKTOP", target: 120, enrolledAgo: 0, app: "90001" })],
+      settings: { ...ON, types: ["play"] },
+      stallHeartbeat: true,
+    });
+    await w.clientFetchesQuests();
+    await w.advance(10 * 60e3);
+    const beats = posts(w, /heartbeat/).length;
+    assert.ok(beats >= 6 && beats <= 8, `stopped after ${beats} beats`);
+    assert.ok(/credited no progress/.test(await w.cmd("status")));
+  });
+
+  await test("quest access suspension halts runs and reports clearly", async () => {
+    const w = makeWorld({
+      platform: "android",
+      quests: [quest("1", { enrolledAgo: 0, target: 60 })],
+      settings: ON,
+      suspendedUntil: iso(T0 + 3600e3),
+    });
+    await w.clientFetchesQuests();
+    await w.advance(60e3);
+    assert.strictEqual(posts(w, /./).length, 0);
+    assert.ok(/suspended/.test(await w.cmd("status")));
+  });
+
+  await test("mobile board one-tap Enable Activities & interactive showSheet fallback", async () => {
+    const q = quest("1", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002", name: "Activity Mob" });
+    const w = makeWorld({ platform: "android", quests: [q], settings: ON });
+    await w.clientFetchesQuests();
+    await w.advance(5e3);
+    w.pressSetting("board");
+    assert.ok(/Enable Activities/.test(w.boardText()));
+    await w.pressPage("Enable Activities");
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at);
+
+    const w2 = makeWorld({
+      platform: "android",
+      quests: [quest("2", { task: "PLAY_ACTIVITY", target: 60, enrolledAgo: 0, app: "70002" })],
+      settings: ON,
+      noOpenPage: true,
+      sheetChoice: opts => opts.options.indexOf("Enable Activities"),
+    });
+    await w2.clientFetchesQuests();
+    w2.pressSetting("board");
+    await w2.advanceUntil(() => st(w2, "2").completed_at, 3600e3);
+    assert.ok(w2.sheets.length >= 1 && st(w2, "2").completed_at);
+  });
+
+  await test("legacy task_config fallback and ACHIEVEMENT_IN_GAME explanation", async () => {
+    const legacyQ = quest("1", { enrolledAgo: 0, target: 30 });
+    legacyQ.config.task_config = legacyQ.config.task_config_v2;
+    delete legacyQ.config.task_config_v2;
+    const gameAchQ = quest("2", { task: "ACHIEVEMENT_IN_GAME", target: 1, enrolledAgo: 0, name: "Retail Ach" });
+    const w = makeWorld({ platform: "android", quests: [legacyQ, gameAchQ], settings: ON });
+    await w.clientFetchesQuests();
+    await w.advanceUntil(() => st(w, "1").completed_at, 3600e3);
+    assert.ok(st(w, "1").completed_at);
+    assert.ok(/retail game/.test(await w.cmd("status")));
   });
 
   console.log(failures ? `\n${failures} FAILED` : "\nall passed");

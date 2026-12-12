@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.1.0
+// @version 3.2.0
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.1.0";
+const VERSION = "3.2.0";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -162,6 +162,9 @@ let generation = 0;   // bumped on unload / account switch; old loops see it and
 let uid = null;       // the account requests go out as
 let boosted = false;  // Nitro accounts get Discord's premium Orb payout
 let blockedUntil = 0; // quest-accept lockout, ms since epoch
+let suspendedUntil = 0; // quest-access suspension, ms since epoch
+let suspendedFlag = false;
+let globalRateLimitUntil = 0;
 const entries = new Map(); // quest id -> what we know and are doing
 const latest = new Map();  // quest id -> newest quest object from Discord
 let queue = [];
@@ -171,7 +174,17 @@ let busy = false;          // one quest at a time
 
 const rand = (lo, hi) => lo + Math.random() * (hi - lo);
 const nameOf = q => q?.config?.messages?.quest_name || q?.id || "quest";
-const tasksOf = q => q?.config?.task_config_v2?.tasks ?? {};
+function rawTasksOf(q) {
+  const v2 = q?.config?.task_config_v2?.tasks;
+  if (v2 instanceof Map ? v2.size > 0 : v2 && Object.keys(v2).length > 0) return v2;
+  const legacy = q?.config?.task_config?.tasks;
+  if (legacy instanceof Map ? legacy.size > 0 : legacy && Object.keys(legacy).length > 0) return legacy;
+  return v2 ?? legacy ?? {};
+}
+function tasksOf(q) {
+  const raw = rawTasksOf(q);
+  return raw instanceof Map ? Object.fromEntries(raw.entries()) : raw;
+}
 const status = q => q?.user_status ?? null;
 const expiry = q => Date.parse(q?.config?.expires_at ?? "") || Infinity;
 const rewardList = q => q?.config?.rewards_config?.rewards ?? [];
@@ -179,6 +192,7 @@ const key = k => `${k}:${uid ?? "anon"}`;
 const enabled = kind => (S.types ?? []).includes(kind);
 const isActive = e => e?.state === "running" || e?.state === "queued";
 const num = n => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+const isSuspended = () => suspendedFlag || Date.now() < suspendedUntil;
 
 /** Orbs a quest pays this account: summed over every reward entry, the boosted figure for Nitro. */
 function orbsOf(q) {
@@ -204,8 +218,11 @@ function rewardLine(q) {
 /** The task to drive: the first one we're allowed to, else the first one at all (for the reason). */
 function pickTask(q) {
   const tasks = tasksOf(q);
-  const present = ORDER.filter(n => tasks[n] && typeof tasks[n].target === "number");
-  const name = present.find(n => enabled(KINDS[n])) ?? present[0];
+  const present = ORDER.filter(n => tasks[n] && typeof tasks[n].target === "number" && tasks[n].target > 0);
+  const us = status(q);
+  const enabledTasks = present.filter(n => enabled(KINDS[n]));
+  const inProgress = enabledTasks.find(n => progressOf(us, n) > 0);
+  const name = inProgress ?? enabledTasks[0] ?? present[0];
   if (name) return { name, kind: KINDS[name], target: tasks[name].target };
   const any = Object.keys(tasks)[0];
   return any ? { name: any, kind: "unsupported", target: tasks[any]?.target ?? 0 } : null;
@@ -218,7 +235,9 @@ function appIdFor(q, taskName) {
 }
 
 function progressOf(us, taskName) {
-  const v = us?.progress?.[taskName]?.value;
+  const p = us?.progress;
+  const entry = p instanceof Map ? p.get(taskName) : p?.[taskName];
+  const v = entry?.value ?? us?.streamProgressSeconds;
   return typeof v === "number" ? v : 0;
 }
 
@@ -257,13 +276,28 @@ function live(e) {
 }
 
 async function nap(ms, e) {
-  while (ms > 0) {
+  const end = Date.now() + ms;
+  while (true) {
     if (e && !live(e)) throw new Stopped();
-    const slice = Math.min(ms, 2000);
-    await phoenix.sleep(slice);
-    ms -= slice;
+    const left = end - Date.now();
+    if (left <= 0) break;
+    await phoenix.sleep(Math.min(left, 2000));
   }
   if (e && !live(e)) throw new Stopped();
+}
+
+async function readJson(res) {
+  if (!res) return null;
+  try {
+    if (typeof res.json === "function") return await Promise.resolve(res.json());
+  } catch { /* fall through to text */ }
+  try {
+    if (typeof res.text === "function") {
+      const txt = await Promise.resolve(res.text());
+      return txt ? JSON.parse(txt) : null;
+    }
+  } catch { /* empty or non-json body */ }
+  return null;
 }
 
 class HttpError extends Error {
@@ -282,6 +316,8 @@ async function api(method, path, body, e, { attempts = 5, onRateLimit } = {}) {
   let delay = 2000;
   for (let i = 1; ; i++) {
     if (e && !live(e)) throw new Stopped();
+    const globalWait = globalRateLimitUntil - Date.now();
+    if (globalWait > 0) await nap(Math.min(globalWait, 600000), e);
     let res;
     try {
       res = method === "GET" ? await phoenix.discord.get(path)
@@ -294,15 +330,16 @@ async function api(method, path, body, e, { attempts = 5, onRateLimit } = {}) {
       delay = Math.min(delay * 2, 60000);
       continue;
     }
-    let json = null;
-    try { json = res.json(); } catch { /* empty body */ }
+    const json = await readJson(res);
     if (res.ok) return json ?? {};
     if (res.status === 429) {
       const wait = Math.max(1, Number(json?.retry_after) || 5);
+      const waitMs = wait * 1000 + rand(250, 1500);
+      if (json?.global === true) globalRateLimitUntil = Math.max(globalRateLimitUntil, Date.now() + waitMs);
       onRateLimit?.(wait);
       if (i >= attempts || wait > 600) throw new HttpError(429, json);
       log.warn(TAG, `rate-limited on ${path}, waiting ${fmt(wait)}`);
-      await nap(wait * 1000 + rand(250, 1500), e);
+      await nap(waitMs, e);
       continue;
     }
     if (res.status >= 500 && i < attempts) {
@@ -403,17 +440,23 @@ function setBlocked(at) {
 async function runVideo(q, e) {
   const enrolledAt = Date.parse(status(q)?.enrolled_at ?? "") || Date.now();
   const LOOKAHEAD = 8;
+  const maxMs = Math.max(25 * 60 * 1000, (e.target + 300) * 1000);
+  const started = Date.now();
   let done = e.done;
   let completed = false;
 
   while (!completed && done < e.target) {
+    if (Date.now() - started > maxMs) throw new Error("video quest timed out");
     const cap = (Date.now() - enrolledAt) / 1000 + LOOKAHEAD;
     const catchup = S.videoPace === "catchup";
     const step = catchup ? Math.min(45, Math.max(7, cap - done)) : 7;
     const next = Math.min(e.target, done + step, cap);
     if (next - done >= 1 || next >= e.target) {
-      const us = await post(`/quests/${q.id}/video-progress`, { timestamp: next + (next < e.target ? Math.random() : 0) }, e);
-      done = next;
+      const rawTs = next + (next < e.target ? Math.random() * 0.5 : 0);
+      const timestamp = Number(Math.min(e.target, rawTs).toFixed(6));
+      const us = await post(`/quests/${q.id}/video-progress`, { timestamp }, e);
+      const serverVal = Math.max(progressOf(us, e.task), progressOf(us, "WATCH_VIDEO"), progressOf(us, "WATCH_VIDEO_ON_MOBILE"));
+      done = Math.max(next, Math.min(e.target, serverVal));
       e.done = done;
       completed = !!us?.completed_at;
       if (completed) break;
@@ -431,10 +474,30 @@ async function runVideo(q, e) {
 // a steady ~20s rhythm, then send a terminal heartbeat.
 async function runHeartbeat(q, e, extra) {
   let us = status(q);
+  let beats = 0;
+  let stalledBeats = 0;
+  const maxMs = Math.max(25 * 60 * 1000, (e.target - e.done + 300) * 1000);
+  const started = Date.now();
+
   while (!us?.completed_at) {
+    if (Date.now() - started > maxMs) throw new Error("quest heartbeat timed out");
     const r = await post(`/quests/${q.id}/heartbeat`, { ...extra, terminal: false }, e);
     us = r?.user_status ?? r ?? us;
-    e.done = Math.max(e.done, progressOf(us, e.task));
+    beats++;
+    const nextDone = Math.max(e.done, progressOf(us, e.task));
+    if (nextDone > e.done) {
+      stalledBeats = 0;
+      e.done = nextDone;
+    } else if (beats >= 2 && !us?.completed_at) {
+      stalledBeats++;
+      if (stalledBeats >= 6) {
+        throw new Permanent(
+          e.kind === "play"
+            ? "Discord credited no progress (this game quest may require the official desktop/console client)"
+            : "Discord credited no progress for this activity"
+        );
+      }
+    }
     e.eta = Math.max(0, e.target - e.done);
     refreshButtons();
     if (us?.completed_at || e.done >= e.target) break;
@@ -445,12 +508,24 @@ async function runHeartbeat(q, e, extra) {
 }
 
 // PLAY_ACTIVITY heartbeats are anchored to a channel you're really in: one of
-// your DMs, the way the widely used console script does it.
+// your DMs, or a guild voice channel if you have no DMs.
 async function activityStreamKey(e) {
   const channels = await api("GET", "/users/@me/channels", null, e, { attempts: 3 });
   const dm = Array.isArray(channels) ? channels.find(c => c?.id && (c.type === 1 || c.type === 3)) : null;
-  if (!dm) throw new Permanent("needs at least one DM to anchor the activity");
-  return `call:${dm.id}:1`;
+  if (dm) return `call:${dm.id}:1`;
+
+  try {
+    const guilds = await api("GET", "/users/@me/guilds", null, e, { attempts: 2 });
+    if (Array.isArray(guilds)) {
+      for (const g of guilds.slice(0, 10)) {
+        if (!g?.id) continue;
+        const gChans = await api("GET", `/guilds/${g.id}/channels`, null, e, { attempts: 2 });
+        const vc = Array.isArray(gChans) ? gChans.find(c => c?.id && (c.type === 2 || c.type === 13)) : null;
+        if (vc) return `guild:${g.id}:${vc.id}:${uid ?? "1"}`;
+      }
+    }
+  } catch { /* fall through */ }
+  throw new Permanent("needs at least one DM or voice channel to anchor the activity");
 }
 
 const SNOWFLAKE = /^[1-9]\d{4,19}$/;
@@ -460,8 +535,7 @@ async function discordSays(appId, path, body, headers) {
   if (!SNOWFLAKE.test(appId) || !/^\/\.proxy\/acf\/[a-z/]+$/.test(path)) throw new Permanent("refusing an unexpected activity URL");
   const url = `https://${appId}.discordsays.com${path}`;
   const res = await phoenix.fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
-  let json = null;
-  try { json = res.json(); } catch { /* not json */ }
+  const json = await readJson(res);
   if (res.status >= 300) throw new HttpError(res.status, json, "the activity");
   return json ?? {};
 }
@@ -480,13 +554,23 @@ async function runAchievement(q, e) {
   if (!appId || !SNOWFLAKE.test(appId)) throw new Permanent("quest has no activity app id");
 
   // Snapshot first: without it we couldn't tell our grant from yours, so don't start.
-  const before = new Set((await listGrants()).filter(g => String(g?.application?.id) === appId).map(g => g.id));
-  if (!live(e)) throw new Stopped();
   const owner = uid;
+  const before = new Set((await listGrants()).filter(g => String(g?.application?.id) === appId).map(g => g.id));
+  if (!live(e) || uid !== owner) throw new Stopped();
 
   try {
-    const scope = encodeURIComponent("identify applications.entitlements");
-    const auth = await post(`/oauth2/authorize?client_id=${appId}&response_type=code&scope=${scope}&state=`, { authorize: true }, e, { attempts: 2 });
+    const scope = encodeURIComponent("identify applications.commands applications.entitlements");
+    const auth = await post(
+      `/oauth2/authorize?client_id=${appId}&response_type=code&scope=${scope}&state=`,
+      {
+        permissions: "0",
+        authorize: true,
+        integration_type: 1,
+        location_context: { guild_id: "10000", channel_id: "10000", channel_type: 10000 },
+      },
+      e,
+      { attempts: 2 }
+    );
     const code = /[?&]code=([^&#]+)/.exec(String(auth?.location ?? ""))?.[1];
     if (!code) throw new Error("Discord didn't hand out an authorization code");
     e.done = Math.max(e.done, e.target * 0.25);
@@ -521,11 +605,14 @@ async function runAchievement(q, e) {
     // Still runs after Stop, but never once another account is in front.
     if (uid === owner) {
       try {
-        const ours = (await listGrants()).filter(g => String(g?.application?.id) === appId && !before.has(g.id));
-        for (const g of ours) {
-          if (uid !== owner) break;
-          await api("DELETE", `/oauth2/tokens/${g.id}`, null, null, { attempts: 3 });
-          log.info(TAG, `removed the temporary authorization for app ${appId}`);
+        const grants = await listGrants();
+        if (uid === owner) {
+          const ours = grants.filter(g => String(g?.application?.id) === appId && !before.has(g.id));
+          for (const g of ours) {
+            if (uid !== owner) break;
+            await api("DELETE", `/oauth2/tokens/${g.id}`, null, null, { attempts: 3 });
+            log.info(TAG, `removed the temporary authorization for app ${appId}`);
+          }
         }
       } catch (err) {
         log.error(TAG, `couldn't remove the authorization for app ${appId}; remove it in Settings → Authorized Apps`, err?.message);
@@ -544,6 +631,13 @@ async function run(e) {
   e.eta = estimate(e);
   refreshButtons(true);
   try {
+    if (isSuspended()) {
+      e.state = "waiting";
+      e.error = suspendedUntil > Date.now()
+        ? `quest access suspended for ${fmt((suspendedUntil - Date.now()) / 1000)}`
+        : "quest access is suspended on this account";
+      return;
+    }
     if (!status(q)?.enrolled_at) {
       if (Date.now() < blockedUntil) {
         e.state = "waiting";
@@ -558,12 +652,11 @@ async function run(e) {
     }
 
     log.info(TAG, `starting "${e.name}" via ${e.task}, ${e.done}/${e.target}`);
+    const appId = appIdFor(q, e.task);
     if (e.kind === "video") await runVideo(q, e);
-    else if (e.kind === "play") {
-      const appId = appIdFor(q, e.task);
-      await runHeartbeat(q, e, appId ? { application_id: appId } : {});
-    } else if (e.task === "ACHIEVEMENT_IN_ACTIVITY") await runAchievement(q, e);
-    else await runHeartbeat(q, e, { stream_key: await activityStreamKey(e) });
+    else if (e.kind === "play") await runHeartbeat(q, e, appId ? { application_id: appId } : {});
+    else if (e.task === "ACHIEVEMENT_IN_ACTIVITY") await runAchievement(q, e);
+    else await runHeartbeat(q, e, { stream_key: await activityStreamKey(e), ...(appId ? { application_id: appId } : {}) });
 
     e.state = "done";
     e.finishedAt = Date.now();
@@ -594,7 +687,7 @@ async function run(e) {
 // --- Queue ------------------------------------------------------------------
 
 function pump() {
-  if (!S.unlocked || busy) return;
+  if (!S.unlocked || busy || isSuspended()) return;
   queue = queue.filter(id => entries.get(id)?.state === "queued");
   queue.sort((a, b) => expiry(latest.get(a)) - expiry(latest.get(b)));
   const id = queue.shift();
@@ -619,6 +712,7 @@ function skipReason(q, picked, manual) {
   if (us?.completed_at) return r("completed", "ready to claim");
   if (expiry(q) < Date.now()) return r("expired", "expired");
   if (ignored().includes(q.id)) return r("ignored", "skipped by you");
+  if (picked?.name === "ACHIEVEMENT_IN_GAME") return r("unsupported", "achievement in retail game: link the game and earn it in-game");
   if (!picked || picked.kind === "unsupported") return r("unsupported", `not supported (${picked?.name ?? "no task"})`);
   if (picked.kind === "stream") return r("stream", "stream quest: Go Live with someone watching");
   if (!enabled(picked.kind)) return r("typeOff", `turn on ${TYPE_SETTING[picked.kind]} in Quest types`);
@@ -691,7 +785,7 @@ async function scan(source, manual = false) {
   try {
     const res = await phoenix.discord.get("/quests/@me");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = res.json();
+    const data = await readJson(res);
     readBlock(data);
     ingest(data?.quests, { manual });
     log.info(TAG, `scan (${source}): ${data?.quests?.length ?? 0} quests`);
@@ -705,6 +799,18 @@ async function scan(source, manual = false) {
 function readBlock(data) {
   const until = Date.parse(data?.quest_enrollment_blocked_until ?? "");
   if (until && until > Date.now()) setBlocked(until);
+  const susp = Date.parse(data?.quest_access_suspended_until ?? "");
+  if (susp && susp > Date.now()) {
+    suspendedUntil = Math.max(suspendedUntil, susp);
+    suspendedFlag = true;
+    stopAll("quest access suspended");
+  } else if (data?.quest_access_suspended === true) {
+    suspendedFlag = true;
+    stopAll("quest access suspended");
+  } else {
+    suspendedUntil = 0;
+    suspendedFlag = false;
+  }
 }
 
 /** Marks it stopped right away (so the board shows it); its loop exits at the next check. */
@@ -814,6 +920,9 @@ function refreshButtons(force = false) {
   const label = r ? `Quests · ${pct(r)}%` : toClaim ? `Quests · ${toClaim} to claim` : "Quests";
   try { headerHandle?.update({ label, tint: r ? TINT_RUNNING : toClaim ? TINT_CLAIM : null }); } catch { /* gone */ }
   paintNowPlaying();
+  if (page && typeof page.update === "function") {
+    try { page.update({ title: "Quests", sections: boardSections() }); } catch { /* gone */ }
+  }
 }
 
 function paintNowPlaying(force = false) {
@@ -870,6 +979,12 @@ const CARD_ICON = { running: "▶️", queued: "⏳", waiting: "⏸️", stopped
 let page = null;
 const act = fn => () => { const r = fn(); if (r?.then) r.then(redraw); else redraw(); };
 
+function enableType(kind) {
+  const cur = Array.isArray(S.types) ? S.types : [];
+  if (!cur.includes(kind)) S.types = [...cur, kind];
+  reingest();
+}
+
 function boardSections() {
   const { claim: toClaim, todo, needs } = byColumn();
   const st = stats();
@@ -883,6 +998,7 @@ function boardSections() {
   const counts = [`🎁 ${toClaim.length} to claim`, `⚡ ${todo.length} in the queue`, `✋ ${needs.length} need${needs.length === 1 ? "s" : ""} you`];
   lines.push(counts.join("   ·   "));
   if (!S.unlocked) lines.push("🔒 Locked: turn on “I understand the risk” in the plugin's settings");
+  else if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `⛔ Quest access suspended for ${fmt((suspendedUntil - Date.now()) / 1000)}` : "⛔ Quest access is suspended on this account");
   else if (!S.autoComplete) lines.push("✋ Manual mode: press Start on a quest");
   else if (eta) lines.push(`⏱️ Everything queued is done in about ${fmt(eta)}`);
   if (Date.now() < blockedUntil) lines.push(`⏳ Discord locked accepting quests for ${fmt((blockedUntil - Date.now()) / 1000)}`);
@@ -930,7 +1046,7 @@ function boardSections() {
     out.push({ type: "buttons", buttons: b });
   }
 
-  // 3. Needs you: one compact list, with Unskip for the ones you skipped.
+  // 3. Needs you: one compact list, with Unskip and quick type toggles for mobile.
   if (needs.length) {
     out.push({
       type: "text",
@@ -941,8 +1057,38 @@ function boardSections() {
     if (unskips.length) {
       out.push({ type: "buttons", buttons: unskips.map(e => ({ label: `Unskip ${e.name.length > 22 ? e.name.slice(0, 21) + "…" : e.name}`, onPress: act(() => unskip(e.id)) })) });
     }
+    if (S.unlocked) {
+      const offKinds = [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))].filter(k => TYPE_SETTING[k]);
+      if (offKinds.length) {
+        out.push({
+          type: "buttons",
+          buttons: offKinds.map(k => ({ label: `Enable ${TYPE_SETTING[k]}`, onPress: act(() => enableType(k)) })),
+        });
+      }
+    }
   }
   return out;
+}
+
+async function openMobileSheet() {
+  const { claim: toClaim, todo, needs } = byColumn();
+  const actions = [{ label: "Refresh", run: () => scan("sheet") }];
+  if (toClaim.length) actions.push({ label: `Claim all (${toClaim.length})`, run: () => claimFromBoard(readyToClaim()) });
+  if (todo.some(isActive)) actions.push({ label: "Stop all", run: () => stopAll("sheet") });
+  else if (S.unlocked && todo.length) actions.push({ label: "Start next quest", run: () => start(todo[0].id) });
+  if (S.unlocked) {
+    for (const k of [...new Set(needs.filter(e => e.reason === "typeOff").map(e => e.kind))]) {
+      if (TYPE_SETTING[k]) actions.push({ label: `Enable ${TYPE_SETTING[k]}`, run: () => enableType(k) });
+    }
+  }
+  const choice = await ui.showSheet({
+    title: "Quests",
+    text: statusText().replace(/\*\*|-# |`/g, ""),
+    options: actions.map(a => a.label),
+  });
+  if (typeof choice === "number" && choice >= 0 && actions[choice]) {
+    await actions[choice].run();
+  }
 }
 
 function openBoard() {
@@ -952,7 +1098,7 @@ function openBoard() {
   } catch (err) {
     log.warn(TAG, "openPage unavailable, showing a sheet", String(err));
     page = null;
-    ui.showSheet({ title: "Quests", text: statusText().replace(/\*\*|-# /g, "") });
+    openMobileSheet().catch(() => {});
   }
 }
 function redraw() { if (page) openBoard(); }
@@ -965,6 +1111,8 @@ function statusText() {
   const grabs = [...toClaim, ...todo].reduce((s, e) => s + orbsOf(latest.get(e.id)), 0);
   const lines = [`**Quests**${grabs ? ` — 🔮 ${num(grabs)} Orbs up for grabs` : ""}${eta ? `, done in ~${fmt(eta)}` : ""}`];
   if (!S.unlocked) lines.push("-# Locked: turn on “I understand the risk” in the plugin's settings");
+  if (isSuspended()) lines.push(suspendedUntil > Date.now() ? `-# Quest access suspended for ${fmt((suspendedUntil - Date.now()) / 1000)}` : "-# Quest access is suspended on this account");
+  if (Date.now() < blockedUntil) lines.push(`-# Accepting quests locked for ${fmt((blockedUntil - Date.now()) / 1000)}`);
   if (toClaim.length) {
     lines.push(`\n🎁 **Ready to claim** (${toClaim.length})`);
     for (const e of toClaim) lines.push(`• ${e.name}  ${rewardLine(latest.get(e.id))}`);
@@ -1012,7 +1160,7 @@ phoenix.commands.register({
   ],
   async execute(args, ctx) {
     const words = String(args ?? "").trim().split(/\s+/);
-    const sub = ctx.subcommand?.[0] ?? words[0] ?? "status";
+    const sub = (ctx.subcommand?.[0] || words[0] || "status").toLowerCase();
     const arg = ctx.options?.quest ?? words.slice(1).join(" ");
     const all = [...latest.values()];
     switch (sub) {
@@ -1060,9 +1208,9 @@ phoenix.commands.register({
 
 // --- Wiring -----------------------------------------------------------------
 
-phoenix.discord.onResponse({ method: "GET", pathPrefix: "/quests/@me" }, res => {
+phoenix.discord.onResponse({ method: "GET", pathPrefix: "/quests/@me" }, async res => {
   if (res.status < 200 || res.status >= 300) return;
-  const data = res.json();
+  const data = await readJson(res);
   if (!data) return;
   readBlock(data);
   if (Array.isArray(data.quests)) ingest(data.quests);
@@ -1084,6 +1232,8 @@ function resetForAccount(newUid) {
   busy = false;
   uid = newUid;
   blockedUntil = Number(phoenix.storage.get(key("blockedUntil"))) || 0;
+  suspendedUntil = 0;
+  suspendedFlag = false;
   refreshButtons(true);
 }
 

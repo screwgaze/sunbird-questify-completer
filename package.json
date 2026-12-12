@@ -1,10 +1,14 @@
 {
   "name": "sunbird-questify-completer",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "description": "Auto-completes Discord quests in Sunbird (desktop and mobile)",
   "license": "GPL-3.0-or-later",
   "scripts": {
+    "dev": "node server.js",
+    "build": "node tools/make-index.js",
+    "start": "node server.js",
+    "lint": "node --check questify-completer.js && node --check test/harness.js && node --check tools/make-index.js && node --check server.js",
     "test": "node test/harness.js questify-completer.js",
     "index": "node tools/make-index.js"
   }

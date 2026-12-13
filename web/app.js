@@ -1,5 +1,53 @@
 const $ = id => document.getElementById(id);
 
+// Theme switcher matching sunbird.tools
+const rootEl = document.documentElement;
+const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+$("theme").onclick = () => {
+  const isDark = (rootEl.dataset.theme ?? (darkMedia.matches ? "dark" : "light")) === "dark";
+  rootEl.dataset.theme = isDark ? "light" : "dark";
+  try {
+    localStorage.setItem("theme", rootEl.dataset.theme);
+  } catch {}
+};
+
+// Install tab switcher
+document.querySelectorAll(".seg-tab[data-install]").forEach(tab => {
+  tab.onclick = () => {
+    const target = tab.dataset.install;
+    document.querySelectorAll(".seg-tab[data-install]").forEach(t => {
+      t.setAttribute("aria-selected", t === tab ? "true" : "false");
+    });
+    document.querySelectorAll(".install-pane[data-pane]").forEach(pane => {
+      pane.hidden = pane.dataset.pane !== target;
+    });
+  };
+});
+
+function resolveUrl(relPath) {
+  return new URL(relPath.replace(/^\.\//, "").replace(/^\//, ""), window.location.href).href;
+}
+
+function hydrateInstallUrls() {
+  $("url-questify-autoload").textContent = resolveUrl("questify-autoload.js");
+  $("url-larp-autoload").textContent = resolveUrl("larp-autoload.js");
+  $("url-external-json").textContent = resolveUrl("external.json");
+
+  document.querySelectorAll(".copy-btn").forEach(btn => {
+    const idleLabel = btn.textContent;
+    btn.onclick = async () => {
+      const text = btn.dataset.copyLiteral || resolveUrl(btn.dataset.copyPath);
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = idleLabel; }, 1200);
+      } catch {
+        btn.textContent = text;
+      }
+    };
+  });
+}
+
 async function req(url, method = "GET", body) {
   const res = await fetch(url, {
     method,
@@ -11,19 +59,25 @@ async function req(url, method = "GET", body) {
 }
 
 function setInteractiveControlsEnabled(enabled) {
-  for (const el of document.querySelectorAll("#btn-fetch, #btn-reset, #btn-test, button[data-adv], button[data-cmd], #s-platform, #s-unlocked, #s-autoComplete, #s-autoEnroll, #s-claim, #s-activity, #s-play, #s-videoPace")) {
+  for (const el of document.querySelectorAll("#btn-fetch, #btn-reset, #btn-test, button[data-adv], button[data-cmd], .tablist button.tab, #s-platform, #s-unlocked, #s-autoComplete, #s-autoEnroll, #s-claim, #s-activity, #s-play, #s-videoPace")) {
     el.disabled = !enabled;
   }
 }
 
+function syncPlatformTabs(platform) {
+  const normalized = ["android", "ios", "linux"].includes(platform) ? platform : "android";
+  rootEl.dataset.platform = normalized;
+  document.querySelectorAll(".tablist .tab[data-platform]").forEach(tab => {
+    tab.setAttribute("aria-selected", tab.dataset.platform === normalized ? "true" : "false");
+  });
+  $("s-platform").value = normalized;
+}
+
 function render(state) {
   $("sim-now").textContent = state.now;
-  const hb = state.headerButton;
-  const hbEl = $("hdr-btn");
-  hbEl.textContent = hb ? hb.label : "Hidden";
-  hbEl.style.borderColor = hb?.tint === 0xff23a55a ? "var(--green)" : hb?.tint === 0xfff0b232 ? "var(--gold)" : "var(--border)";
+  $("hdr-btn").textContent = state.headerButton ? state.headerButton.label : "Hidden";
 
-  $("s-platform").value = state.platform || "android";
+  syncPlatformTabs(state.platform || "android");
   $("s-unlocked").checked = !!state.settings.unlocked;
   $("s-autoComplete").checked = !!state.settings.autoComplete;
   $("s-autoEnroll").checked = !!state.settings.autoEnroll;
@@ -59,8 +113,9 @@ function render(state) {
       wrap.className = "board-btns";
       for (const b of sec.buttons) {
         const btn = document.createElement("button");
+        btn.type = "button";
         btn.textContent = b.label;
-        if (b.danger) btn.className = "danger";
+        btn.className = b.danger ? "btn-danger" : "btn-secondary";
         btn.onclick = async () => render(await req("./api/sandbox/board-press", "POST", { sectionIndex: sec.index, buttonIndex: b.index }));
         wrap.appendChild(btn);
       }
@@ -80,6 +135,9 @@ function render(state) {
 }
 
 async function boot() {
+  hydrateInstallUrls();
+  syncPlatformTabs(rootEl.dataset.platform || "android");
+
   let info;
   try {
     info = await req("./api/info");
@@ -87,31 +145,19 @@ async function boot() {
     info = await req("./info.json");
   }
 
-  $("ver").textContent = "v" + (info.header.version || "");
-  $("ver-q").textContent = "v" + (info.header.version || "");
-  $("ver-l").textContent = "v" + (info.plugins?.larp?.header?.version || "");
-  $("ver-qa").textContent = "v" + (info.plugins?.["questify-autoload"]?.header?.version || "");
-  $("ver-la").textContent = "v" + (info.plugins?.["larp-autoload"]?.header?.version || "");
-  $("desc").textContent = info.header.description || "";
-  $("perms").textContent = info.header.permissions || "";
-  $("sha").textContent = info.sha256;
+  const qMeta = info.plugins?.["questify-completer"]?.header;
+  const lMeta = info.plugins?.larp?.header;
+  const qaMeta = info.plugins?.["questify-autoload"]?.header;
+  const laMeta = info.plugins?.["larp-autoload"]?.header;
 
-  document.querySelectorAll(".copy-btn").forEach(btn => {
-    btn.onclick = async () => {
-      const full = new URL(btn.dataset.copyPath.replace(/^\//, ""), window.location.href).href;
-      try {
-        await navigator.clipboard.writeText(full);
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = "Copy URL"; }, 1200);
-      } catch {
-        btn.textContent = full;
-      }
-    };
-  });
+  if (qMeta) $("meta-questify").textContent = `v${qMeta.version} · ${qMeta.permissions}`;
+  if (lMeta) $("meta-larp").textContent = `v${lMeta.version} · ${lMeta.permissions}`;
+  if (qaMeta) $("meta-qa").textContent = `v${qaMeta.version}`;
+  if (laMeta) $("meta-la").textContent = `v${laMeta.version}`;
 
   if (info.static) {
     setInteractiveControlsEnabled(false);
-    $("logs-out").textContent = "Static hosting mode (GitHub Pages). All plugin downloads and external.json are active; run `npm start` locally for the interactive Node sandbox and test runner.";
+    $("logs-out").textContent = "Static host mode (GitHub Pages). Auto-loaders, downloads, and external.json are active; run `npm start` locally for the interactive Node sandbox and test suite.";
     return;
   }
 
@@ -119,9 +165,13 @@ async function boot() {
     render(await req("./api/sandbox/state"));
   } catch {
     setInteractiveControlsEnabled(false);
-    $("logs-out").textContent = "Sandbox API unavailable on static host.";
+    $("logs-out").textContent = "Sandbox API unavailable.";
   }
 }
+
+document.querySelectorAll(".tablist .tab[data-platform]").forEach(tab => {
+  tab.onclick = async () => render(await req("./api/sandbox/reset", "POST", { platform: tab.dataset.platform }));
+});
 
 $("btn-fetch").onclick = async () => render(await req("./api/sandbox/fetch", "POST"));
 $("btn-reset").onclick = async () => render(await req("./api/sandbox/reset", "POST"));
@@ -151,7 +201,7 @@ $("s-videoPace").onchange = async e => render(await req("./api/sandbox/setting",
 $("btn-test").onclick = async () => {
   const btn = $("btn-test");
   btn.disabled = true;
-  $("test-summary").textContent = "Running test suite...";
+  $("test-summary").textContent = "Running test suite…";
   try {
     const res = await req("./api/test", "POST");
     $("test-summary").textContent = res.ok ? "All tests passed (exit 0)." : "Tests exited with code " + res.code;

@@ -3,116 +3,285 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Sunbird Plugin Suite — Questify Completer &amp; Larp</title>
+  <meta name="theme-color" content="#f2f2f0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#08080a" media="(prefers-color-scheme: dark)" />
+  <script>
+    (function () {
+      var theme = null;
+      try { theme = localStorage.getItem("theme"); } catch (e) {}
+      if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      var ua = navigator.userAgent || "";
+      var platform = /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : "linux";
+      document.documentElement.dataset.platform = platform;
+    })();
+  </script>
+  <title>Sunbird Plugins — Questify Completer &amp; Larp</title>
   <meta name="description" content="Sunbird plugin suite featuring Questify Completer (mobile &amp; desktop quest automation) and Larp profile customizer, plus live zero-reupload auto-loaders." />
-  <meta property="og:title" content="Sunbird Plugin Suite — Questify Completer &amp; Larp" />
+  <meta property="og:title" content="Sunbird Plugins — Questify Completer &amp; Larp" />
   <meta property="og:description" content="Complete Discord quests on mobile &amp; desktop, customize your profile client-side with Larp, or install live website auto-loaders once in Sunbird." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Sunbird Plugin Suite — Questify Completer &amp; Larp <span id="ver" class="pill"></span></h1>
-      <div class="sub" id="desc"></div>
-    </div>
-    <div class="links">
-      <a href="./questify-completer.js" target="_blank">questify-completer.js</a>
-      <a href="./larp.js" target="_blank">larp.js</a>
-      <a href="./questify-autoload.js" target="_blank">questify-autoload.js</a>
-      <a href="./larp-autoload.js" target="_blank">larp-autoload.js</a>
-      <a href="./external.json" target="_blank">external.json</a>
-      <a href="https://github.com/screwgaze/sunbird-questify-completer" target="_blank" rel="noopener">GitHub</a>
-      <button id="btn-test" class="primary">Run All Tests</button>
-    </div>
-  </header>
-
   <main>
-    <div>
-      <div class="card">
-        <h2>Zero-Reupload Auto-Load</h2>
-        <div class="sub" style="margin-bottom:10px">Install once in Sunbird — scripts load live from this website automatically on every launch (with GitHub Releases CDN fallback).</div>
-        <div class="row"><span>Questify Auto-Loader</span><button class="copy-btn" data-copy-path="questify-autoload.js">Copy URL</button></div>
-        <div class="row"><span>Larp Auto-Loader</span><button class="copy-btn" data-copy-path="larp-autoload.js">Copy URL</button></div>
-        <div class="row"><span>Sunbird Plugin Repo</span><button class="copy-btn" data-copy-path="external.json">Copy Repo URL</button></div>
-        <div class="row"><span>GitHub Releases Repo</span><a href="https://github.com/screwgaze/sunbird-questify-completer/releases/latest" target="_blank" rel="noopener" class="ext-link">releases/latest</a></div>
+    <nav class="top" aria-label="Top navigation">
+      <a class="wordmark" href="./" title="Sunbird Plugins">
+        <span class="diamond" aria-hidden="true"></span>
+        <span>questify · larp</span>
+      </a>
+      <div class="icons">
+        <a class="icon" href="https://github.com/sunbird-tools/sunbird/blob/main/crates/runtime/phoenix.d.ts" target="_blank" rel="noopener" title="Phoenix Plugin API" aria-label="Phoenix Plugin API">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4.5A1.5 1.5 0 0 1 5.5 3H11v14H5.5A1.5 1.5 0 0 0 4 18.5zm0 14A1.5 1.5 0 0 0 5.5 20H20V3h-9M8 7h3M15 7h2M15 11h2"></path></svg>
+        </a>
+        <a class="icon" href="https://github.com/screwgaze/sunbird-questify-completer/releases/latest" target="_blank" rel="noopener" title="Latest Release" aria-label="Latest Release">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path></svg>
+        </a>
+        <a class="icon" href="https://github.com/screwgaze/sunbird-questify-completer" target="_blank" rel="noopener" title="GitHub Repository" aria-label="GitHub Repository">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="filled"><path d="M12 2C6.5 2 2 6.6 2 12.2c0 4.5 2.9 8.3 6.8 9.7.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.4-3.4-1.4-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 2.9.9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.8 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.1 10.1 0 0 0 22 12.2C22 6.6 17.5 2 12 2z"></path></svg>
+        </a>
+        <button type="button" class="icon" id="theme" aria-label="Toggle theme" title="Toggle light/dark theme">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="sun"><path d="M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"></path></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="moon"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"></path></svg>
+        </button>
       </div>
+    </nav>
 
-      <div class="card">
-        <h2>Plugin Suite &amp; Sandbox Info</h2>
-        <div class="warn">Mock Sunbird sandbox below runs the real <code>plugins/questify-completer.js</code> against an in-memory Discord quest server.</div>
-        <div class="row"><span>Questify Completer</span><code id="ver-q">—</code></div>
-        <div class="row"><span>Larp</span><code id="ver-l">—</code></div>
-        <div class="row"><span>Questify Auto-Loader</span><code id="ver-qa">—</code></div>
-        <div class="row"><span>Larp Auto-Loader</span><code id="ver-la">—</code></div>
-        <div class="row"><span>Permissions</span><code id="perms"></code></div>
-        <div class="row"><span>SHA-256</span><code id="sha" class="hash"></code></div>
-        <div class="row"><span>Header Button</span><span id="hdr-btn" class="pill">—</span></div>
-        <div class="row"><span>Clock</span><code id="sim-now">—</code></div>
-      </div>
+    <header class="head">
+      <h1>Sunbird Plugins</h1>
+      <p class="lede">Quest completion <em>and</em> client-side profile customization for Discord Phoenix on Android, iOS, and desktop.</p>
+      <p class="warn alpha-warn" role="note"><b>Unofficial plugins.</b> Automating Discord quests carries account risk. Keep <em>I understand the risk</em> off until you are ready.</p>
+    </header>
 
-      <div class="card">
-        <h2>Settings</h2>
-        <label class="row">
-          <span>Platform</span>
-          <select id="s-platform">
-            <option value="android">Android (Mobile)</option>
-            <option value="ios">iOS (Mobile)</option>
-            <option value="linux">Linux (Desktop)</option>
-          </select>
-        </label>
-        <label class="row"><span>I understand the risk</span><input type="checkbox" id="s-unlocked" /></label>
-        <label class="row"><span>Auto-complete</span><input type="checkbox" id="s-autoComplete" /></label>
-        <label class="row"><span>Auto-accept quests</span><input type="checkbox" id="s-autoEnroll" /></label>
-        <label class="row"><span>Claim automatically</span><input type="checkbox" id="s-claim" /></label>
-        <label class="row"><span>Enable Activities</span><input type="checkbox" id="s-activity" /></label>
-        <label class="row"><span>Enable Games</span><input type="checkbox" id="s-play" /></label>
-        <label class="row">
-          <span>Video pace</span>
-          <select id="s-videoPace">
-            <option value="real">Real-time</option>
-            <option value="catchup">Catch up</option>
-          </select>
-        </label>
-      </div>
-
-      <div class="card" id="now-playing-card" style="display:none">
-        <h2>Now Playing</h2>
-        <div id="np-title" style="font-weight:600"></div>
-        <div id="np-sub" class="sub"></div>
-        <div class="bar"><div id="np-fill" style="width:0%"></div></div>
-        <div class="row meta-row"><span id="np-start"></span><span id="np-end"></span></div>
-      </div>
-    </div>
-
-    <div>
-      <div class="card">
-        <h2>Sandbox Controls &amp; Quests Board</h2>
-        <div class="controls">
-          <button id="btn-fetch" class="primary">Fetch /quests/@me</button>
-          <button data-adv="15000">+15s</button>
-          <button data-adv="60000">+60s</button>
-          <button data-adv="300000">+5m</button>
-          <button data-cmd="status">/quests status</button>
-          <button data-cmd="run">/quests run</button>
-          <button data-cmd="stop">/quests stop</button>
-          <button data-cmd="claim">/quests claim</button>
-          <button id="btn-reset" class="danger">Reset Sandbox</button>
+    <section class="group">
+      <div class="group-head">
+        <h2>Install</h2>
+        <div class="seg-tabs" role="tablist" aria-label="Install method">
+          <button type="button" class="seg-tab" role="tab" data-install="autoload" aria-selected="true">Auto-Loader</button>
+          <button type="button" class="seg-tab" role="tab" data-install="repo" aria-selected="false">Repository</button>
+          <button type="button" class="seg-tab" role="tab" data-install="direct" aria-selected="false">Direct Files</button>
         </div>
-        <div id="board"></div>
-        <pre id="cmd-out" style="display:none"></pre>
       </div>
 
-      <div class="card">
-        <h2>Test Harness Output</h2>
-        <div class="sub" id="test-summary">Click "Run All Tests" to execute the full Questify, Larp, and Auto-Loader test suites.</div>
-        <pre id="test-out" style="display:none"></pre>
+      <div class="box panel-pad">
+        <div class="install-pane" data-pane="autoload">
+          <p class="note">Install once in <b>Settings → Sunbird → Plugins → Install from URL</b>. Each loader fetches updates automatically on launch and keeps an offline cache.</p>
+          <div class="stack-sm">
+            <label class="cmd-label">Questify Completer Auto-Loader</label>
+            <div class="cmd-row">
+              <pre id="url-questify-autoload">./questify-autoload.js</pre>
+              <button type="button" class="btn-secondary copy-btn" data-copy-path="questify-autoload.js">Copy URL</button>
+            </div>
+            <label class="cmd-label">Larp Auto-Loader</label>
+            <div class="cmd-row">
+              <pre id="url-larp-autoload">./larp-autoload.js</pre>
+              <button type="button" class="btn-secondary copy-btn" data-copy-path="larp-autoload.js">Copy URL</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="install-pane" data-pane="repo" hidden>
+          <p class="note">Add as a repository in <b>Settings → Sunbird → Plugin Repositories</b> so Sunbird verifies SHA-256 checksums and updates in-app.</p>
+          <div class="stack-sm">
+            <label class="cmd-label">Live Website Index</label>
+            <div class="cmd-row">
+              <pre id="url-external-json">./external.json</pre>
+              <button type="button" class="btn-secondary copy-btn" data-copy-path="external.json">Copy URL</button>
+            </div>
+            <label class="cmd-label">GitHub Repository Slug</label>
+            <div class="cmd-row">
+              <pre>screwgaze/sunbird-questify-completer</pre>
+              <button type="button" class="btn-secondary copy-btn" data-copy-literal="screwgaze/sunbird-questify-completer">Copy Slug</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="install-pane" data-pane="direct" hidden>
+          <p class="note">Open or download standalone plugin files directly, or inspect <a href="./external.json" target="_blank">external.json</a>.</p>
+          <ul class="file-pills">
+            <li><a href="./questify-completer.js" target="_blank">questify-completer.js</a></li>
+            <li><a href="./larp.js" target="_blank">larp.js</a></li>
+            <li><a href="./questify-autoload.js" target="_blank">questify-autoload.js</a></li>
+            <li><a href="./larp-autoload.js" target="_blank">larp-autoload.js</a></li>
+            <li><a href="./external.json" target="_blank">external.json</a></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="group">
+      <div class="group-head">
+        <h2>Included plugins</h2>
+        <span class="note">4 plugins indexed</span>
+      </div>
+      <div class="box">
+        <div class="plugin-grid" id="plugin-grid">
+          <div class="plugin-item">
+            <div class="plugin-copy">
+              <div class="plugin-head">
+                <a class="plugin-name" href="./questify-completer.js" target="_blank">questify-completer</a>
+                <span class="plugin-meta" id="meta-questify">—</span>
+              </div>
+              <span class="plugin-desc">Completes Discord video, PC/console game, and activity quests on mobile and desktop with interactive sheets, Orb totals, and ETAs.</span>
+              <span class="plugin-warn">Completing quests with a plugin can get your Discord account warned or banned.</span>
+            </div>
+          </div>
+          <div class="plugin-item">
+            <div class="plugin-copy">
+              <div class="plugin-head">
+                <a class="plugin-name" href="./larp.js" target="_blank">larp</a>
+                <span class="plugin-meta" id="meta-larp">—</span>
+              </div>
+              <span class="plugin-desc">Client-side profile customizer and importer for usernames, badges, Nitro/Boost tenure, decorations, effects, connections, and presets.</span>
+            </div>
+          </div>
+          <div class="plugin-item">
+            <div class="plugin-copy">
+              <div class="plugin-head">
+                <a class="plugin-name" href="./questify-autoload.js" target="_blank">questify-autoload</a>
+                <span class="plugin-meta" id="meta-qa">—</span>
+              </div>
+              <span class="plugin-desc">Bootstrap loader that pulls the latest Questify Completer automatically on startup with GitHub Releases fallback and local cache.</span>
+            </div>
+          </div>
+          <div class="plugin-item">
+            <div class="plugin-copy">
+              <div class="plugin-head">
+                <a class="plugin-name" href="./larp-autoload.js" target="_blank">larp-autoload</a>
+                <span class="plugin-meta" id="meta-la">—</span>
+              </div>
+              <span class="plugin-desc">Bootstrap loader that keeps Larp updated from your website and GitHub Releases without re-uploading plugin files.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="group">
+      <div class="group-head">
+        <h2>Interactive sandbox</h2>
+        <span class="note" id="sandbox-meta">Clock <code id="sim-now">—</code> · Header <code id="hdr-btn">—</code></span>
       </div>
 
-      <div class="card">
-        <h2>Sandbox Requests &amp; Logs</h2>
-        <pre id="logs-out"></pre>
+      <nav class="platform-nav" aria-label="Target platform">
+        <div class="tablist" role="tablist">
+          <button type="button" role="tab" class="tab" data-platform="android" aria-selected="true">
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z"></path></svg>
+            <span class="tab-name">Android</span>
+          </button>
+          <button type="button" role="tab" class="tab" data-platform="ios" aria-selected="false">
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"></path></svg>
+            <span class="tab-name">iOS</span>
+          </button>
+          <button type="button" role="tab" class="tab" data-platform="linux" aria-selected="false">
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.504 0c-.155 0-.315.008-.48.021-4.226.333-3.105 4.807-3.17 6.298-.076 1.092-.3 1.953-1.05 3.02-.885 1.051-2.127 2.75-2.716 4.521-.278.832-.41 1.684-.287 2.489a.424.424 0 00-.11.135c-.26.268-.45.6-.663.839-.199.199-.485.267-.797.4-.313.136-.658.269-.864.68-.09.189-.136.394-.132.602 0 .199.027.4.055.536.058.399.116.728.04.97-.249.68-.28 1.145-.106 1.484.174.334.535.47.94.601.81.2 1.91.135 2.774.6.926.466 1.866.67 2.616.47.526-.116.97-.464 1.208-.946.587-.003 1.23-.269 2.26-.334.699-.058 1.574.267 2.577.2.025.134.063.198.114.333l.003.003c.391.778 1.113 1.132 1.884 1.071.771-.06 1.592-.536 2.257-1.306.631-.765 1.683-1.084 2.378-1.503.348-.199.629-.469.649-.853.023-.4-.2-.811-.714-1.376v-.097l-.003-.003c-.17-.2-.25-.535-.338-.926-.085-.401-.182-.786-.492-1.046h-.003c-.059-.054-.123-.067-.188-.135a.357.357 0 00-.19-.064c.431-1.278.264-2.55-.173-3.694-.533-1.41-1.465-2.638-2.175-3.483-.796-1.005-1.576-1.957-1.56-3.368.026-2.152.236-6.133-3.544-6.139z"></path></svg>
+            <span class="tab-name">Desktop</span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="box setup" style="margin-top: 10px;">
+        <div class="form-grid">
+          <div class="field">
+            <label for="s-videoPace">Video pace</label>
+            <select id="s-videoPace">
+              <option value="real">Real-time</option>
+              <option value="catchup">Catch up</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="s-platform">Active platform</label>
+            <select id="s-platform">
+              <option value="android">Android (Mobile)</option>
+              <option value="ios">iOS (Mobile)</option>
+              <option value="linux">Linux (Desktop)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toggle-grid">
+          <label class="toggle-item"><input type="checkbox" id="s-autoComplete" /><span>Auto-complete</span></label>
+          <label class="toggle-item"><input type="checkbox" id="s-autoEnroll" /><span>Auto-accept</span></label>
+          <label class="toggle-item"><input type="checkbox" id="s-claim" /><span>Auto-claim</span></label>
+          <label class="toggle-item"><input type="checkbox" id="s-activity" /><span>Activities</span></label>
+          <label class="toggle-item"><input type="checkbox" id="s-play" /><span>Games</span></label>
+        </div>
+
+        <label class="unlock-row">
+          <input type="checkbox" class="switch" id="s-unlocked" />
+          <span>
+            <span class="row-title">I understand the risk</span>
+            <span class="row-desc">Required before Questify Completer sends quest progress, game heartbeats, or activity completion calls.</span>
+          </span>
+        </label>
+
+        <div class="sandbox-toolbar">
+          <button type="button" id="btn-fetch">Fetch /quests/@me</button>
+          <button type="button" class="btn-secondary" data-adv="15000">+15s</button>
+          <button type="button" class="btn-secondary" data-adv="60000">+60s</button>
+          <button type="button" class="btn-secondary" data-adv="300000">+5m</button>
+          <button type="button" class="btn-secondary" data-cmd="status">/quests status</button>
+          <button type="button" class="btn-secondary" data-cmd="run">/quests run</button>
+          <button type="button" class="btn-secondary" data-cmd="stop">/quests stop</button>
+          <button type="button" class="btn-secondary" data-cmd="claim">/quests claim</button>
+          <button type="button" id="btn-reset" class="btn-danger">Reset</button>
+        </div>
+
+        <div id="now-playing-card" class="now-playing" style="display:none">
+          <div class="np-head">
+            <span id="np-title" class="np-title"></span>
+            <span id="np-sub" class="note"></span>
+          </div>
+          <div class="progress-bar"><div id="np-fill" style="width:0%"></div></div>
+          <div class="np-times"><span id="np-start"></span><span id="np-end"></span></div>
+        </div>
+
+        <div id="board" class="board"></div>
+        <pre id="cmd-out" class="code-out" style="display:none"></pre>
+        <pre id="logs-out" class="code-out">Loading sandbox state…</pre>
       </div>
-    </div>
+    </section>
+
+    <section class="group">
+      <div class="group-head">
+        <h2>Tests &amp; verification</h2>
+        <button type="button" id="btn-test" class="btn-secondary">Run All Tests</button>
+      </div>
+      <div class="box panel-pad">
+        <p class="note" id="test-summary">Runs Questify, Larp, Auto-Loader, and live HTTP verification against the local sandbox server.</p>
+        <pre id="test-out" class="code-out" style="display:none"></pre>
+      </div>
+    </section>
+
+    <section class="group faq">
+      <div class="group-head">
+        <h2>Questions</h2>
+      </div>
+      <dl>
+        <div>
+          <dt>Why install the Auto-Loaders instead of uploading plugin files directly?</dt>
+          <dd>The auto-loaders stay installed in Sunbird and fetch the newest <code>questify-completer.js</code> or <code>larp.js</code> on startup from this site or GitHub Releases, falling back to an offline cache when you have no connection.</dd>
+        </div>
+        <div>
+          <dt>How do desktop game quests work on iOS and Android?</dt>
+          <dd>Questify Completer sends Windows desktop Electron headers, <code>X-Super-Properties</code>, and executable metadata on game heartbeats so mobile clients avoid 401 rejections.</dd>
+        </div>
+        <div>
+          <dt>Are Larp profile changes visible to other users?</dt>
+          <dd>No. Larp only modifies your local client view of your profile, badges, collectibles, and connections; nothing is written to Discord's servers.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <footer class="foot">
+      <span>Not affiliated with Discord or Sunbird.</span>
+      <span class="links">
+        <a href="./external.json" target="_blank">external.json</a>
+        <a href="https://github.com/screwgaze/sunbird-questify-completer/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/screwgaze/sunbird-questify-completer" target="_blank" rel="noopener">screwgaze/sunbird-questify-completer</a>
+      </span>
+    </footer>
   </main>
 
   <script src="./app.js"></script>

@@ -1,6 +1,6 @@
 {
   "name": "sunbird-questify-completer",
-  "version": "3.5.0",
+  "version": "3.5.1",
   "private": true,
   "description": "Sunbird plugin suite: Questify Completer (desktop & mobile) and Larp profile customizer with live website auto-loaders",
   "license": "GPL-3.0-or-later",
@@ -17,9 +17,9 @@
     "dev": "node server/index.js",
     "build": "node tools/make-index.js",
     "start": "node server/index.js",
-    "lint": "node --check plugins/questify-completer.js && node --check plugins/larp.js && node --check plugins/autoloaders/questify-autoload.js && node --check plugins/autoloaders/larp-autoload.js && node --check server/config.js && node --check server/metadata.js && node --check server/sandbox.js && node --check server/index.js && node --check web/app.js && node --check test/harness.js && node --check test/larp.test.js && node --check test/autoload.test.js && node --check tools/make-index.js && node --check tools/verify-repo.js",
+    "lint": "node --check plugins/questify-completer.js && node --check plugins/larp.js && node --check plugins/autoloaders/questify-autoload.js && node --check plugins/autoloaders/larp-autoload.js && node --check server/config.js && node --check server/metadata.js && node --check server/sandbox.js && node --check server/index.js && node --check web/sandbox-client.js && node --check web/app.js && node --check test/harness.js && node --check test/larp.test.js && node --check test/autoload.test.js && node --check test/sandbox-client.test.js && node --check tools/make-index.js && node --check tools/verify-repo.js",
     "verify": "node tools/verify-repo.js",
-    "test": "node test/harness.js plugins/questify-completer.js && node test/larp.test.js plugins/larp.js && node test/autoload.test.js && node tools/verify-repo.js",
+    "test": "node test/harness.js plugins/questify-completer.js && node test/larp.test.js plugins/larp.js && node test/autoload.test.js && node --test test/sandbox-client.test.js && node tools/verify-repo.js",
     "index": "node tools/make-index.js",
     "release:notes": "node tools/make-index.js --notes"
   }

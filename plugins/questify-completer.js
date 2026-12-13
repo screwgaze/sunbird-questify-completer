@@ -1,5 +1,5 @@
 // @description Completes Discord quests on desktop and mobile (video, games, activities) with a Quests board, Orb totals and ETAs
-// @version 3.5.0
+// @version 3.5.1
 // @author port of Equicord's Questify by Etorix, adapted and extended for Sunbird
 // @permissions discord http
 // @enabled false
@@ -23,7 +23,7 @@
 
 "use strict";
 
-const VERSION = "3.5.0";
+const VERSION = "3.5.1";
 const TAG = "[questify-completer]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -463,7 +463,7 @@ async function api(method, path, body, e, { attempts = 5, onRateLimit, headers }
     if (e && !live(e)) throw new Stopped();
     const globalWait = globalRateLimitUntil - Date.now();
     if (globalWait > 0) await nap(Math.min(globalWait, 600000), e);
-    const init = headers ? { headers } : undefined;
+    const init = headers ? { headers } : {};
     let res;
     try {
       res = method === "GET" ? await phoenix.discord.get(path, init)
@@ -1094,7 +1094,7 @@ function reingest() { if (latest.size) ingest([...latest.values()]); }
 async function scan(source, manual = false) {
   if (!isUnlocked()) return false;
   try {
-    const res = await phoenix.discord.get("/quests/@me");
+    const res = await phoenix.discord.get("/quests/@me", {});
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await readJson(res);
     readBlock(data);
@@ -1873,7 +1873,7 @@ async function learnAccount() {
     }
   } catch { /* fall through */ }
   try {
-    const res = await phoenix.discord.get("/users/@me");
+    const res = await phoenix.discord.get("/users/@me", {});
     if (res?.ok) {
       const me = await readJson(res);
       if (me?.id) {

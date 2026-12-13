@@ -351,14 +351,29 @@ function createSandbox(platform = "android") {
     },
     async runCommand(sub, questArg) {
       let out = null;
-      await command.execute(sub, {
+      let done = false;
+      const execPromise = Promise.resolve(command.execute(sub, {
         subcommand: [sub],
         options: questArg ? { quest: questArg } : {},
         channelId: "1",
         currentUserId: currentUser,
         reply: t => { out = t; return "x"; },
-      });
+      })).finally(() => { done = true; });
       await flush();
+      let safety = 0;
+      while (!done && sub === "claim" && timers.length && safety < 20) {
+        timers.sort((a, b) => a.at - b.at);
+        const nextTimer = timers[0];
+        if (!nextTimer || nextTimer.at - now > 5000) break;
+        timers.shift();
+        now = Math.max(now, nextTimer.at);
+        nextTimer.resolve();
+        await flush();
+        safety++;
+      }
+      if (!done && sub !== "board" && sub !== "panel") {
+        await Promise.race([execPromise, flush()]);
+      }
       lastCommandReply = out ?? "(command executed)";
       if (page?.open || activeSheet) { schema.board.onPress(); await flush(); }
     },

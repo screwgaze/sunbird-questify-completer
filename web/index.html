@@ -199,10 +199,36 @@
     <section class="group">
       <div class="group-head">
         <h2>Sandbox</h2>
-        <span class="note" id="sandbox-meta">Clock <code id="sim-now">—</code> · Header <code id="hdr-btn">—</code></span>
+        <span class="note" id="sandbox-meta">
+          <span id="sandbox-mode-label">Interactive</span> · Clock <code id="sim-now">—</code> · Header <button type="button" class="hdr-chip-btn" id="hdr-btn" title="Open Quests board from chat header">Quests</button>
+        </span>
       </div>
 
       <div class="box setup">
+        <div class="activate-guide" aria-label="How to activate and use">
+          <div class="guide-step">
+            <span class="guide-num">01</span>
+            <div class="guide-body">
+              <strong>Install Auto-Loader</strong>
+              <span>Copy an Auto-Loader URL above into <em>Settings → Sunbird → Plugins → Install from URL</em>.</span>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="guide-num">02</span>
+            <div class="guide-body">
+              <strong>Flip Unlock Switch ON</strong>
+              <span>Open plugin settings and enable <em>I understand the risk</em> (or click <em>Unlock plugin</em> below).</span>
+            </div>
+          </div>
+          <div class="guide-step">
+            <span class="guide-num">03</span>
+            <div class="guide-body">
+              <strong>Open Board or Run Demo</strong>
+              <span>Tap <em>Quests</em> in chat header, run <code>/quests run</code>, or click <em>Run Live Demo</em> below.</span>
+            </div>
+          </div>
+        </div>
+
         <div class="form-grid">
           <div class="field">
             <label for="s-platform">Runtime platform</label>
@@ -238,7 +264,8 @@
         </label>
 
         <div class="sandbox-toolbar">
-          <button type="button" class="btn-primary" id="btn-fetch">Fetch /quests/@me</button>
+          <button type="button" class="btn-primary" id="btn-demo">Run Live Demo</button>
+          <button type="button" class="btn-secondary" id="btn-fetch">Fetch /quests/@me</button>
           <button type="button" class="btn-secondary" data-adv="15000">+15s</button>
           <button type="button" class="btn-secondary" data-adv="60000">+60s</button>
           <button type="button" class="btn-secondary" data-adv="300000">+5m</button>
@@ -247,6 +274,11 @@
           <button type="button" class="btn-secondary" data-cmd="stop">/quests stop</button>
           <button type="button" class="btn-secondary" data-cmd="claim">/quests claim</button>
           <button type="button" class="btn-danger" id="btn-reset">Reset</button>
+        </div>
+
+        <div id="demo-banner" class="demo-banner" hidden aria-live="polite">
+          <span id="demo-step-label" class="demo-step-label"></span>
+          <span id="demo-step-progress" class="demo-step-progress"></span>
         </div>
 
         <div id="now-playing-card" class="now-playing" style="display:none">
@@ -270,7 +302,7 @@
         <button type="button" class="btn-secondary" id="btn-test">Run All Tests</button>
       </div>
       <div class="box panel-pad">
-        <p class="note" id="test-summary">Runs Questify, Larp, Auto-Loader, and live HTTP verification against the local Node server.</p>
+        <p class="note" id="test-summary">Runs Questify, Larp, Auto-Loader, and live runtime verification against the active host.</p>
         <pre id="test-out" class="code-out" style="display:none"></pre>
       </div>
     </section>
@@ -305,6 +337,7 @@
     </footer>
   </main>
 
+  <script src="./sandbox-client.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

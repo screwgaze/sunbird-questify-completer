@@ -1,22 +1,23 @@
 // @description Live website auto-loader for Larp (install once; always loads latest larp.js from website/GitHub with offline cache)
-// @version 1.0.0
+// @version 1.1.0
 // @author screwgaze
 // @permissions gateway discord http
 // @enabled true
 
 "use strict";
 
-const LOADER_VERSION = "1.0.0";
+const LOADER_VERSION = "1.1.0";
 const PLUGIN_NAME = "larp.js";
-const TAG = "[larp-autoload]";
 const CACHE_KEY = "autoload:larp:cache";
 const URL_KEY = "autoload:larp:url";
 
 const DEFAULT_URLS = [
+  "https://screwgaze.github.io/sunbird-questify-completer/larp.js",
+  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/larp.js",
+  "https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/larp.js",
+  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/dist/larp.js",
   "https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/larp.js",
   "https://ais-dev-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/larp.js",
-  "https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/larp.js",
-  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/larp.js",
 ];
 
 let customUrl = "";
@@ -25,6 +26,7 @@ try {
 } catch {}
 
 let loaderUnloaded = false;
+let hotReloading = false;
 let currentVersion = "loading…";
 let currentSource = "";
 let lastError = "";
@@ -153,6 +155,23 @@ function createScopedPhoenix() {
           addMessageAction: wrapUiAdd("addMessageAction"),
         }
       : undefined,
+    __isAutoloadSwap() {
+      return hotReloading;
+    },
+    hook: typeof phoenix.hook === "function"
+      ? (sig, handlers) => {
+          let active = true;
+          remoteCleanups.push(() => { active = false; });
+          return phoenix.hook(sig, {
+            before: typeof handlers?.before === "function"
+              ? payload => (active && !loaderUnloaded ? handlers.before(payload) : undefined)
+              : undefined,
+            after: typeof handlers?.after === "function"
+              ? (payload, ok) => { if (active && !loaderUnloaded) return handlers.after(payload, ok); }
+              : undefined,
+          });
+        }
+      : undefined,
     onUnload(fn) {
       if (typeof fn === "function") remoteCleanups.push(fn);
     },
@@ -170,14 +189,19 @@ function createScopedPhoenix() {
 
 function executeRemote(code, source) {
   if (loaderUnloaded) return false;
-  teardownRemote();
+  hotReloading = true;
+  try {
+    teardownRemote();
+  } finally {
+    hotReloading = false;
+  }
   const ver = extractVersion(code);
   currentVersion = ver;
   currentSource = source;
   lastError = "";
   const runner = new Function("phoenix", code);
   runner(createScopedPhoenix());
-  phoenix.log.info(TAG, `loaded ${PLUGIN_NAME} v${ver} from ${source}`);
+  phoenix.log.info(`loaded ${PLUGIN_NAME} v${ver} from ${source}`);
   return true;
 }
 
@@ -234,7 +258,7 @@ async function loadFromNetwork({ forceReload = false, notify = false } = {}) {
     return true;
   } catch (err) {
     lastError = err?.message || String(err);
-    phoenix.log.warn(TAG, `fetch failed: ${lastError}`);
+    phoenix.log.warn(`fetch failed: ${lastError}`);
     defineMergedSettings(null);
     if (notify) {
       try { phoenix.ui?.toast?.(`Auto-load failed: ${lastError}`); } catch {}
@@ -248,21 +272,24 @@ phoenix.onUnload(() => {
   teardownRemote();
 });
 
-defineMergedSettings({
-  _loadingNotice: {
-    type: "notice",
-    title: "Larp Auto-Loader",
-    description: "Downloading latest larp.js from your website…",
-  },
-});
-
 const cached = readCache();
+let cachedBooted = false;
 if (cached && looksLikePlugin(cached.code)) {
   try {
-    executeRemote(cached.code, `${cached.source} (cached)`);
+    cachedBooted = executeRemote(cached.code, `${cached.source} (cached)`);
   } catch (err) {
-    phoenix.log.warn(TAG, `cached boot failed: ${err?.message || err}`);
+    phoenix.log.warn(`cached boot failed: ${err?.message || err}`);
   }
 }
 
-void loadFromNetwork({ forceReload: !cached, notify: false });
+if (!cachedBooted) {
+  defineMergedSettings({
+    _loadingNotice: {
+      type: "notice",
+      title: "Larp Auto-Loader",
+      description: "Downloading latest larp.js from your website…",
+    },
+  });
+}
+
+void loadFromNetwork({ forceReload: !cachedBooted, notify: false });

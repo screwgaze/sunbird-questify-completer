@@ -103,7 +103,7 @@ async function waitForServer(child) {
     assert.strictEqual(home.status, 200);
     assert.ok(home.body.includes("/styles.css") && home.body.includes("/app.js"));
 
-    for (const staticFile of ["/styles.css", "/app.js"]) {
+    for (const staticFile of ["/styles.css", "/sandbox-client.js", "/app.js"]) {
       const res = await request(`${base}${staticFile}`);
       assert.strictEqual(res.status, 200, `${staticFile} status`);
     }

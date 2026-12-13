@@ -256,9 +256,24 @@ function makeWorld({ settings = {}, platform = "linux", quests, blockedUntil = n
     fetch: async (url, init) => activity(url, init),
     discord: {
       me: async () => ({ id: currentUser, premium_type: premium }),
-      get: async (path, init) => handle("GET", path, undefined, init),
-      delete: async (path, init) => handle("DELETE", path, undefined, init),
-      post: async (path, body, init) => handle("POST", path, body, init),
+      get: async (path, init) => {
+        if (!init || typeof init !== "object" || Array.isArray(init)) {
+          throw new TypeError("Error converting from js 'undefined' into type 'object'");
+        }
+        return handle("GET", path, undefined, init);
+      },
+      delete: async (path, init) => {
+        if (!init || typeof init !== "object" || Array.isArray(init)) {
+          throw new TypeError("Error converting from js 'undefined' into type 'object'");
+        }
+        return handle("DELETE", path, undefined, init);
+      },
+      post: async (path, body, init) => {
+        if (!init || typeof init !== "object" || Array.isArray(init)) {
+          throw new TypeError("Error converting from js 'undefined' into type 'object'");
+        }
+        return handle("POST", path, body, init);
+      },
       onResponse: (filter, h) => { responseHook = { filter, h }; return () => {}; },
     },
   };

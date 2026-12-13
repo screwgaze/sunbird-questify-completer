@@ -24,25 +24,31 @@ You need Sunbird installed first ([sunbird.tools](https://sunbird.tools/)). Pick
 
 ### Option A — Live Auto-Loaders (Recommended: Install Once)
 
-Install a bootstrap loader from URL in **Settings → Sunbird → Plugins → Install from URL** and it will automatically pull the latest code from your website (or GitHub + offline cache fallback) every time Discord starts:
+Install a bootstrap loader from URL in **Settings → Sunbird → Plugins → Install from URL** and it will automatically pull the latest script from GitHub Pages + GitHub Raw + GitHub Releases (with offline cache fallback) every time Discord starts:
 
 - **Questify Completer (Auto-Loader):**
   ```
-  https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-autoload.js
+  https://screwgaze.github.io/sunbird-questify-completer/questify-autoload.js
   ```
 - **Larp (Auto-Loader):**
   ```
-  https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/larp-autoload.js
+  https://screwgaze.github.io/sunbird-questify-completer/larp-autoload.js
   ```
 
 Each auto-loader also adds an in-Settings **Auto-load script URL** field and a **Reload latest from website** button so you can hot-reload updates without restarting Discord.
 
 ### Option B — Add as a Sunbird Plugin Repository
 
-In **Settings → Sunbird → Plugin Repositories**, add either your live website index or GitHub repository:
+In **Settings → Sunbird → Plugin Repositories**, add either the GitHub Pages index, GitHub Release index, or repository slug:
 
 ```
-https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/external.json
+https://screwgaze.github.io/sunbird-questify-completer/external.json
+```
+
+or:
+
+```
+https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/external.json
 ```
 
 or:
@@ -55,8 +61,10 @@ Sunbird reads `external.json`, verifies each plugin's SHA-256, and lets you inst
 
 ### Option C — Direct Script URL or File
 
-Install directly from GitHub (`main` branch) or the website:
+Install directly from GitHub Pages or GitHub (`main` branch):
 
+- `https://screwgaze.github.io/sunbird-questify-completer/questify-completer.js`
+- `https://screwgaze.github.io/sunbird-questify-completer/larp.js`
 - `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/questify-completer.js`
 - `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/larp.js`
 

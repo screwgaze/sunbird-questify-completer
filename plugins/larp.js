@@ -1,5 +1,5 @@
 // @description Visually customize your local Discord profile preview (names, avatar, banner, bio, pronouns, colors, badges, Nitro/Boost tenure, decorations, effects, connections) and import other users' profiles
-// @version 1.1.0
+// @version 1.1.1
 // @author port of Illegalcord's LarpCord, adapted for Sunbird
 // @permissions gateway discord http
 
@@ -19,7 +19,7 @@
 
 "use strict";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const TAG = "[larp]";
 const log = phoenix.log;
 const ui = phoenix.ui;
@@ -228,13 +228,38 @@ const STORE_ALL_DATA = "larp_allData";
 const STORE_ALL_ENABLED = "larp_allEnabled";
 const STORE_SAVED_PROFILES = "larp_savedProfiles";
 const STORE_COLLECTIBLES = "larp_collectiblesCache";
+const STORE_LAST_UID = "larp_lastUserId";
+const STORE_LAST_REAL_USERS = "larp_lastRealUsers";
 
-let myId = null;
-let realUser = null;
+function loadStoreString(key) {
+  try {
+    const val = phoenix.storage.get(key);
+    return typeof val === "string" && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoreValue(key, value) {
+  try {
+    phoenix.storage.set(key, value);
+  } catch (err) {
+    log.warn(`${TAG} storage.set(${key}) failed: ${err?.message || err}`);
+  }
+}
+
 let allAccountsData = loadStoreObject(STORE_ALL_DATA);
 let allAccountsEnabled = loadStoreObject(STORE_ALL_ENABLED);
 let savedProfiles = loadStoreObject(STORE_SAVED_PROFILES);
 let collectiblesCache = loadStoreObject(STORE_COLLECTIBLES);
+let lastRealUsers = loadStoreObject(STORE_LAST_REAL_USERS);
+
+let myId = loadStoreString(STORE_LAST_UID);
+if (!myId) {
+  const knownIds = Object.keys(allAccountsData).filter(k => k && k !== "_default" && hasAnyCustomField(allAccountsData[k]));
+  if (knownIds.length === 1) myId = knownIds[0];
+}
+let realUser = myId && lastRealUsers[myId] ? deepClone(lastRealUsers[myId]) : null;
 
 let storedData = {};
 let isEnabled = true;
@@ -246,8 +271,11 @@ let boardPage = null;
 let boardOpen = false;
 let headerButton = null;
 let accountButton = null;
+let profileTabHandle = null;
+let lastProfileTabTargetId = null;
 let S = null;
 let sheetSeq = 0;
+const myMembersByGuild = {};
 const removers = [];
 let unloaded = false;
 
@@ -261,11 +289,7 @@ function loadStoreObject(key) {
 }
 
 function saveStoreObject(key, value) {
-  try {
-    phoenix.storage.set(key, value);
-  } catch (err) {
-    log.warn(`${TAG} storage.set(${key}) failed: ${err?.message || err}`);
-  }
+  saveStoreValue(key, value);
 }
 
 function persistData() {
@@ -283,6 +307,11 @@ function persistSavedProfiles() {
 
 function persistCollectibles() {
   saveStoreObject(STORE_COLLECTIBLES, collectiblesCache);
+}
+
+function persistLastIdentity() {
+  if (myId) saveStoreValue(STORE_LAST_UID, myId);
+  saveStoreObject(STORE_LAST_REAL_USERS, lastRealUsers);
 }
 
 function activeAccountKey() {
@@ -592,7 +621,7 @@ async function resolveCollectibleProduct(skuId, kind) {
   const cacheKey = `${kind}:${skuId}`;
   if (collectiblesCache[cacheKey]) return collectiblesCache[cacheKey];
   try {
-    const res = await phoenix.discord.get(`/collectibles-products/${skuId}`);
+    const res = await phoenix.discord.get(`/collectibles-products/${skuId}`, {});
     if (!res?.ok) return null;
     const body = typeof res.json === "function" ? await res.json() : null;
     const items = Array.isArray(body?.items) ? body.items : (body ? [body] : []);
@@ -926,6 +955,52 @@ function patchGenericGatewayPayload(payload) {
     out.member = patchMemberObject(out.member, out.user_id);
     changed = true;
   }
+  if (Array.isArray(out.guilds)) {
+    out.guilds = out.guilds.map(g => {
+      if (!g || typeof g !== "object") return g;
+      let guildChanged = false;
+      const gOut = { ...g };
+      if (Array.isArray(g.members)) {
+        gOut.members = g.members.map(m => {
+          const uid = m?.user?.id || m?.user_id;
+          if (uid && isMe(uid)) {
+            guildChanged = true;
+            return patchMemberObject(m, uid);
+          }
+          return m;
+        });
+      }
+      if (Array.isArray(g.presences)) {
+        gOut.presences = g.presences.map(p => {
+          if (p?.user && isMe(p.user.id)) {
+            guildChanged = true;
+            return { ...p, user: patchUserObject(p.user, false) };
+          }
+          return p;
+        });
+      }
+      if (guildChanged) changed = true;
+      return guildChanged ? gOut : g;
+    });
+  }
+  if (Array.isArray(out.relationships)) {
+    out.relationships = out.relationships.map(r => {
+      if (r?.user && isMe(r.user.id)) {
+        changed = true;
+        return { ...r, user: patchUserObject(r.user, false) };
+      }
+      return r;
+    });
+  }
+  if (Array.isArray(out.sessions)) {
+    out.sessions = out.sessions.map(s => {
+      if (s?.user && isMe(s.user.id)) {
+        changed = true;
+        return { ...s, user: patchUserObject(s.user, true) };
+      }
+      return s;
+    });
+  }
   if (Array.isArray(out.merged_members)) {
     out.merged_members = out.merged_members.map(group => {
       if (!Array.isArray(group)) return group;
@@ -938,27 +1013,122 @@ function patchGenericGatewayPayload(payload) {
       });
     });
   }
-  return changed ? out : undefined;
+  return changed ? out : payload;
 }
 
 let lastEnqueuedAt = 0;
+let pendingSyntheticUserUpdates = 0;
+let pendingSyntheticMemberUpdates = 0;
+
+function looksLikeOurSpoofedUser(u) {
+  if (!u || typeof u !== "object" || !isSpoofingActive()) return false;
+  if (storedData.username && u.username !== storedData.username) return false;
+  if (storedData.globalName && u.global_name !== storedData.globalName) return false;
+  return !!(storedData.username || storedData.globalName);
+}
+
+function captureMemberRecord(guildId, member) {
+  const gid = str(guildId);
+  const uid = member?.user?.id || member?.user_id;
+  if (!gid || !uid || !isMe(uid)) return;
+  if (myMembersByGuild[gid] && isSpoofingActive()) return;
+  myMembersByGuild[gid] = deepClone({ ...member, guild_id: gid });
+}
+
+function captureRealMembersFromPayload(payload) {
+  if (!payload || typeof payload !== "object" || !myId) return;
+  if (Array.isArray(payload.guilds)) {
+    for (let i = 0; i < payload.guilds.length; i++) {
+      const g = payload.guilds[i];
+      if (!g?.id) continue;
+      if (Array.isArray(g.members)) {
+        for (const m of g.members) captureMemberRecord(g.id, m);
+      }
+      const mergedGroup = Array.isArray(payload.merged_members?.[i]) ? payload.merged_members[i] : null;
+      if (mergedGroup) {
+        for (const m of mergedGroup) captureMemberRecord(g.id, m);
+      }
+    }
+  }
+  if (payload.guild_id && Array.isArray(payload.members)) {
+    for (const m of payload.members) captureMemberRecord(payload.guild_id, m);
+  }
+  if (payload.guild_id && (payload.user || payload.user_id)) {
+    captureMemberRecord(payload.guild_id, payload);
+  }
+  if (payload.guild_id && payload.member) {
+    captureMemberRecord(payload.guild_id, payload.member);
+  }
+}
+
+function buildBaselineUser() {
+  if (realUser && typeof realUser === "object" && realUser.id) return realUser;
+  if (!myId) return null;
+  return {
+    id: myId,
+    username: storedData.username || "",
+    discriminator: "0",
+    global_name: storedData.globalName || null,
+    avatar: null,
+    public_flags: 0,
+  };
+}
 
 function enqueueUserRefresh() {
-  if (unloaded || !realUser || !phoenix.gateway?.userUpdate) return;
+  if (unloaded || !phoenix.gateway?.userUpdate) return;
+  const base = buildBaselineUser();
+  if (!base) return;
   try {
-    const next = isSpoofingActive() ? patchUserObject(realUser, true) : deepClone(realUser);
+    const next = isSpoofingActive() ? patchUserObject(base, true) : deepClone(base);
     lastEnqueuedAt = Date.now();
+    pendingSyntheticUserUpdates++;
     phoenix.gateway.enqueue(phoenix.gateway.userUpdate, next);
   } catch (err) {
+    pendingSyntheticUserUpdates = Math.max(0, pendingSyntheticUserUpdates - 1);
     log.debug(`${TAG} enqueue userUpdate skipped: ${err?.message || err}`);
+  }
+}
+
+function enqueueMemberRefresh() {
+  if (unloaded || !myId || !phoenix.gateway?.guildMemberUpdate) return;
+  const baseUser = buildBaselineUser();
+  if (!baseUser) return;
+  for (const [gid, baseMember] of Object.entries(myMembersByGuild)) {
+    try {
+      const cloned = deepClone(baseMember);
+      cloned.guild_id = gid;
+      cloned.user = cloned.user ? { ...baseUser, ...cloned.user } : { ...baseUser };
+      const next = isSpoofingActive()
+        ? patchMemberObject(cloned, myId)
+        : { ...cloned, user: deepClone(baseUser) };
+      pendingSyntheticMemberUpdates++;
+      phoenix.gateway.enqueue(phoenix.gateway.guildMemberUpdate, next);
+    } catch (err) {
+      pendingSyntheticMemberUpdates = Math.max(0, pendingSyntheticMemberUpdates - 1);
+      log.debug(`${TAG} enqueue guildMemberUpdate skipped: ${err?.message || err}`);
+    }
   }
 }
 
 function captureRealUser(u) {
   if (!u || typeof u !== "object" || !u.id) return;
-  const switched = myId !== u.id;
-  myId = u.id;
+  const uid = String(u.id);
+  const switched = myId !== uid;
+  if (!switched && realUser && realUser.id === uid && isSpoofingActive() && looksLikeOurSpoofedUser(u)) {
+    return;
+  }
+  if (switched && !allAccountsData[uid] && allAccountsData._default && hasAnyCustomField(allAccountsData._default)) {
+    allAccountsData[uid] = { ...allAccountsData._default };
+    if ("_default" in allAccountsEnabled) allAccountsEnabled[uid] = allAccountsEnabled._default;
+    delete allAccountsData._default;
+    delete allAccountsEnabled._default;
+    saveStoreObject(STORE_ALL_DATA, allAccountsData);
+    saveStoreObject(STORE_ALL_ENABLED, allAccountsEnabled);
+  }
+  myId = uid;
   realUser = deepClone(u);
+  lastRealUsers[uid] = deepClone(u);
+  persistLastIdentity();
   if (switched) {
     loadActiveAccountState();
     syncSettingsFromState();
@@ -987,7 +1157,7 @@ async function readUserProfile(userId) {
   let profile = null;
   let user = null;
   try {
-    const res = await phoenix.discord.get(`/users/${uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false`);
+    const res = await phoenix.discord.get(`/users/${uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false`, {});
     if (res?.ok && typeof res.json === "function") {
       profile = await res.json();
       user = profile?.user ?? null;
@@ -997,7 +1167,7 @@ async function readUserProfile(userId) {
   }
   if (!user) {
     try {
-      const res = await phoenix.discord.get(`/users/${uid}`);
+      const res = await phoenix.discord.get(`/users/${uid}`, {});
       if (res?.ok && typeof res.json === "function") {
         user = await res.json();
       }
@@ -2090,6 +2260,7 @@ function registerUiHooks() {
         title: "Larp",
         async render(ctx) {
           const targetId = ctx.userId || ctx.currentUserId;
+          lastProfileTabTargetId = targetId || null;
           if (!targetId) {
             return [{ type: "text", title: "Larp", text: "Open a user profile to inspect or import it." }];
           }
@@ -2190,6 +2361,7 @@ function registerUiHooks() {
           ];
         },
       });
+      profileTabHandle = tab;
       removers.push(tab);
     } catch { }
   }
@@ -2263,14 +2435,21 @@ function registerUiHooks() {
   }
 }
 
-function refreshAllUi(toastMsg) {
-  syncSettingsNotice();
+function refreshAllUi(toastMsg, { syncNotice = true } = {}) {
+  if (syncNotice) syncSettingsNotice();
   updateHeaderButtonTint();
   try {
     accountButton?.update?.({ tint: isSpoofingActive() ? TINT_ACTIVE : null });
   } catch { }
+  if (profileTabHandle && typeof profileTabHandle.update === "function") {
+    try {
+      const target = lastProfileTabTargetId || myId;
+      if (target) profileTabHandle.update(target);
+    } catch { }
+  }
   redrawBoard();
   enqueueUserRefresh();
+  enqueueMemberRefresh();
   if (toastMsg) {
     try { ui.toast(toastMsg); } catch { }
   }
@@ -2288,12 +2467,15 @@ function registerGatewayHooks() {
     phoenix.hook(gw.ready, {
       before(payload) {
         if (payload?.user) captureRealUser(payload.user);
-        if (payload?.user && isSpoofingActive()) {
-          return { ...payload, user: patchUserObject(payload.user, true) };
+        captureRealMembersFromPayload(payload);
+        if (isSpoofingActive()) {
+          const patched = patchGenericGatewayPayload(payload);
+          if (patched && patched !== payload) return patched;
+          if (payload?.user) return { ...payload, user: patchUserObject(payload.user, true) };
         }
       },
       after(payload) {
-        if (payload?.user) captureRealUser(payload.user);
+        if (payload?.user && !realUser) captureRealUser(payload.user);
       },
     });
   }
@@ -2302,8 +2484,8 @@ function registerGatewayHooks() {
     phoenix.hook(gw.userUpdate, {
       before(payload) {
         if (!payload || typeof payload !== "object") return;
-        // Skip capturing our own synthetic enqueue as the real user baseline
-        const isSynthetic = Date.now() - lastEnqueuedAt < 250;
+        const isSynthetic = pendingSyntheticUserUpdates > 0 || (Date.now() - lastEnqueuedAt < 250);
+        if (pendingSyntheticUserUpdates > 0) pendingSyntheticUserUpdates--;
         if (!isSynthetic) captureRealUser(payload);
         if (isSpoofingActive()) {
           return patchUserObject(payload, true);
@@ -2315,6 +2497,9 @@ function registerGatewayHooks() {
   if (gw.messageCreate) {
     phoenix.hook(gw.messageCreate, {
       before(payload) {
+        if (payload?.guild_id && payload?.member && isMe(payload?.author?.id)) {
+          captureMemberRecord(payload.guild_id, payload.member);
+        }
         const patched = patchMessageObject(payload);
         if (patched !== payload) return patched;
       },
@@ -2347,7 +2532,15 @@ function registerGatewayHooks() {
     if (!gw[name]) continue;
     phoenix.hook(gw[name], {
       before(payload) {
-        return patchGenericGatewayPayload(payload);
+        if (name === "guildMemberUpdate") {
+          const isSynthetic = pendingSyntheticMemberUpdates > 0;
+          if (isSynthetic) pendingSyntheticMemberUpdates--;
+          else captureRealMembersFromPayload(payload);
+        } else {
+          captureRealMembersFromPayload(payload);
+        }
+        const patched = patchGenericGatewayPayload(payload);
+        if (patched !== payload) return patched;
       },
     });
   }
@@ -2843,12 +3036,15 @@ async function ensureIdentity({ fetchRemote = false } = {}) {
   }
   if (fetchRemote && typeof phoenix.discord?.get === "function") {
     try {
-      const res = await phoenix.discord.get("/users/@me");
+      const res = await phoenix.discord.get("/users/@me", {});
       if (res?.ok && typeof res.json === "function") {
         const me = await res.json();
         if (me && me.id) {
           captureRealUser(me);
-          if (isSpoofingActive()) enqueueUserRefresh();
+          if (isSpoofingActive()) {
+            enqueueUserRefresh();
+            enqueueMemberRefresh();
+          }
           return true;
         }
       }
@@ -2868,10 +3064,16 @@ async function boot() {
   registerCommands();
   syncHeaderButton();
 
+  // Push spoofed user synchronously at boot using persisted identity so startup/refresh never flashes real name
+  if (myId && isSpoofingActive()) {
+    enqueueUserRefresh();
+  }
+
   if (typeof phoenix.onAccountSwitch === "function") {
     phoenix.onAccountSwitch(userId => {
-      myId = userId || null;
-      realUser = null;
+      myId = userId ? String(userId) : null;
+      realUser = myId && lastRealUsers[myId] ? deepClone(lastRealUsers[myId]) : null;
+      if (myId) saveStoreValue(STORE_LAST_UID, myId);
       loadActiveAccountState();
       syncSettingsFromState();
       refreshAllUi();
@@ -2885,6 +3087,7 @@ async function boot() {
     boardOpen = false;
     try { boardPage?.close?.(); } catch { }
     boardPage = null;
+    profileTabHandle = null;
     if (headerButton) {
       try { headerButton(); } catch { }
       headerButton = null;
@@ -2893,7 +3096,8 @@ async function boot() {
       const fn = removers.pop();
       try { if (typeof fn === "function") fn(); } catch { }
     }
-    if (realUser && phoenix.gateway?.userUpdate) {
+    const isHotSwap = typeof phoenix.__isAutoloadSwap === "function" && phoenix.__isAutoloadSwap();
+    if (!isHotSwap && realUser && phoenix.gateway?.userUpdate) {
       try { phoenix.gateway.enqueue(phoenix.gateway.userUpdate, deepClone(realUser)); } catch { }
     }
   });

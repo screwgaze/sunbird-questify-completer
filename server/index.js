@@ -21,6 +21,7 @@ const STATIC_WEB_ROUTES = {
   "/": { file: path.join(WEB_DIR, "index.html"), type: "text/html; charset=utf-8" },
   "/index.html": { file: path.join(WEB_DIR, "index.html"), type: "text/html; charset=utf-8" },
   "/styles.css": { file: path.join(WEB_DIR, "styles.css"), type: "text/css; charset=utf-8" },
+  "/sandbox-client.js": { file: path.join(WEB_DIR, "sandbox-client.js"), type: "application/javascript; charset=utf-8" },
   "/app.js": { file: path.join(WEB_DIR, "app.js"), type: "application/javascript; charset=utf-8" },
 };
 

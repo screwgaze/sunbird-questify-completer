@@ -9,8 +9,8 @@ const assert = require("assert");
 const PLUGIN = fs.readFileSync(process.argv[2] || path.join(__dirname, "..", "plugins", "larp.js"), "utf8");
 const VALID_PERMS = new Set(["gateway", "rewrite", "gateway-send", "discord", "discord-read", "discord-write", "http", "messages", "hooks", "native"]);
 
-function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav", banner: null, accent_color: null, public_flags: 0, premium_type: 0 }, failOpenPage = false, failViewTree = false, sheetChoice = -1 } = {}) {
-  const storage = new Map();
+function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav", banner: null, accent_color: null, public_flags: 0, premium_type: 0 }, failOpenPage = false, failViewTree = false, sheetChoice = -1, initialStorage = null } = {}) {
+  const storage = new Map(initialStorage ? Object.entries(initialStorage).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]) : []);
   const logs = [];
   const toasts = [];
   const hooks = new Map();
@@ -18,6 +18,7 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
   const responseHooks = [];
   const removersCalled = [];
   const profileTabs = [];
+  const profileTabUpdates = [];
   const profileSections = [];
   const menuActions = [];
   const messageActions = [];
@@ -140,7 +141,7 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
       addProfileTab: opts => {
         profileTabs.push(opts);
         const fn = () => removersCalled.push("profileTab");
-        fn.update = () => {};
+        fn.update = targetId => profileTabUpdates.push(targetId);
         return fn;
       },
       addMenuAction: platform === "android" || platform === "ios" ? undefined : (opts => {
@@ -187,7 +188,10 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
     onAccountSwitch: fn => { switchFn = fn; },
     discord: {
       me: async () => currentMe ? { ...currentMe } : null,
-      get: async p => {
+      get: async (p, init) => {
+        if (!init || typeof init !== "object" || Array.isArray(init)) {
+          throw new TypeError("Error converting from js 'undefined' into type 'object'");
+        }
         if (p === "/users/@me" && currentMe) {
           return { status: 200, ok: true, json: async () => ({ ...currentMe }) };
         }
@@ -299,6 +303,7 @@ function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser"
     get enqueued() { return enqueued; },
     get removersCalled() { return removersCalled; },
     get profileTabs() { return profileTabs; },
+    get profileTabUpdates() { return profileTabUpdates; },
     get profileSections() { return profileSections; },
     get menuActions() { return menuActions; },
     get messageActions() { return messageActions; },
@@ -557,6 +562,54 @@ async function test(name, fn) {
     }).body;
     assert.strictEqual(prof.user.username, "hisako");
     assert.strictEqual(prof.premium_type, 2);
+  });
+
+  await test("cold start & refresh persistence prevents real-username flash and patches READY guilds/users", async () => {
+    const w = makeWorld({
+      platform: "android",
+      me: null, // Resolve hasn't arrived yet at synchronous boot
+      initialStorage: {
+        larp_lastUserId: "1000",
+        larp_lastRealUsers: { "1000": { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav", discriminator: "0" } },
+        larp_allData: { "1000": { username: "persisted_spoof", globalName: "Persisted Display" } },
+        larp_allEnabled: { "1000": true },
+      },
+    });
+
+    // Synchronous boot (BEFORE await flush!) must already enqueue spoofed userUpdate and keep /users/@me spoofed
+    assert.ok(w.enqueued.some(e => e.sig === "userUpdate" && e.payload.username === "persisted_spoof"), "boot immediately enqueued spoofed user");
+    const earlyMe = w.interceptResponse("GET", "/users/@me", { id: "1000", username: "realuser", global_name: "Real Name" }).body;
+    assert.strictEqual(earlyMe.username, "persisted_spoof", "early /users/@me response before me() is already spoofed");
+
+    // READY payload containing user, users[], and guilds[0].members[] must be patched in full
+    const readyOut = w.runBefore("ready", {
+      v: 10,
+      user: { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav" },
+      users: [{ id: "1000", username: "realuser", global_name: "Real Name" }, { id: "2222", username: "other" }],
+      guilds: [{ id: "g1", members: [{ user: { id: "1000", username: "realuser" }, roles: ["r1", "r2"], nick: "RealNick" }] }],
+      session_id: "s1",
+    });
+    assert.strictEqual(readyOut.user.username, "persisted_spoof");
+    assert.strictEqual(readyOut.users[0].username, "persisted_spoof");
+    assert.strictEqual(readyOut.users[1].username, "other");
+    assert.strictEqual(readyOut.guilds[0].members[0].user.username, "persisted_spoof");
+    assert.strictEqual(readyOut.guilds[0].members[0].nick, "Persisted Display");
+
+    // Real-time edit updates userUpdate, guildMemberUpdate (preserving roles), and active profileTab immediately
+    await w.profileTabs[0].render({ userId: "1000", currentUserId: "1000", channelId: "c1", reply: () => "x" });
+    await w.setSetting("globalName", "Instant New Display");
+    const memberEv = [...w.enqueued].reverse().find(e => e.sig === "guildMemberUpdate");
+    assert.ok(memberEv && memberEv.payload.nick === "Instant New Display", "real-time guildMemberUpdate enqueued");
+    assert.deepStrictEqual([...memberEv.payload.roles], ["r1", "r2"], "member roles preserved");
+    assert.ok(w.profileTabUpdates.includes("1000"), "profileTab updated in real time");
+
+    // Delayed synthetic userUpdate (>250ms mobile queue) must NOT corrupt realUser baseline before reset
+    const synUserEv = [...w.enqueued].reverse().find(e => e.sig === "userUpdate");
+    await new Promise(r => setTimeout(r, 270));
+    w.runBefore("userUpdate", synUserEv.payload);
+    await w.runCommand("reset");
+    const finalUserEv = [...w.enqueued].reverse().find(e => e.sig === "userUpdate");
+    assert.strictEqual(finalUserEv.payload.username, "realuser", "reset restores original realuser after delayed enqueue");
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

@@ -1,22 +1,23 @@
 // @description Live website auto-loader for Questify Completer (install once; always loads latest script from website/GitHub with offline cache)
-// @version 1.0.0
+// @version 1.1.0
 // @author screwgaze
 // @permissions discord http
 // @enabled true
 
 "use strict";
 
-const LOADER_VERSION = "1.0.0";
+const LOADER_VERSION = "1.1.0";
 const PLUGIN_NAME = "questify-completer.js";
-const TAG = "[questify-autoload]";
 const CACHE_KEY = "autoload:questify:cache";
 const URL_KEY = "autoload:questify:url";
 
 const DEFAULT_URLS = [
+  "https://screwgaze.github.io/sunbird-questify-completer/questify-completer.js",
+  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/questify-completer.js",
+  "https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/questify-completer.js",
+  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/dist/questify-completer.js",
   "https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-completer.js",
   "https://ais-dev-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-completer.js",
-  "https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/questify-completer.js",
-  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/questify-completer.js",
 ];
 
 let customUrl = "";
@@ -178,7 +179,7 @@ function executeRemote(code, source) {
   lastError = "";
   const runner = new Function("phoenix", code);
   runner(createScopedPhoenix());
-  phoenix.log.info(TAG, `loaded ${PLUGIN_NAME} v${ver} from ${source}`);
+  phoenix.log.info(`loaded ${PLUGIN_NAME} v${ver} from ${source}`);
   return true;
 }
 
@@ -235,7 +236,7 @@ async function loadFromNetwork({ forceReload = false, notify = false } = {}) {
     return true;
   } catch (err) {
     lastError = err?.message || String(err);
-    phoenix.log.warn(TAG, `fetch failed: ${lastError}`);
+    phoenix.log.warn(`fetch failed: ${lastError}`);
     defineMergedSettings(null);
     if (notify) {
       try { phoenix.ui?.toast?.(`Auto-load failed: ${lastError}`); } catch {}
@@ -249,21 +250,24 @@ phoenix.onUnload(() => {
   teardownRemote();
 });
 
-defineMergedSettings({
-  _loadingNotice: {
-    type: "notice",
-    title: "Questify Auto-Loader",
-    description: "Downloading latest questify-completer.js from your website…",
-  },
-});
-
 const cached = readCache();
+let cachedBooted = false;
 if (cached && looksLikePlugin(cached.code)) {
   try {
-    executeRemote(cached.code, `${cached.source} (cached)`);
+    cachedBooted = executeRemote(cached.code, `${cached.source} (cached)`);
   } catch (err) {
-    phoenix.log.warn(TAG, `cached boot failed: ${err?.message || err}`);
+    phoenix.log.warn(`cached boot failed: ${err?.message || err}`);
   }
 }
 
-void loadFromNetwork({ forceReload: !cached, notify: false });
+if (!cachedBooted) {
+  defineMergedSettings({
+    _loadingNotice: {
+      type: "notice",
+      title: "Questify Auto-Loader",
+      description: "Downloading latest questify-completer.js from your website…",
+    },
+  });
+}
+
+void loadFromNetwork({ forceReload: !cachedBooted, notify: false });

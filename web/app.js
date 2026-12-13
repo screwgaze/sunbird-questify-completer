@@ -1,13 +1,36 @@
 const $ = id => document.getElementById(id);
 
+const PLATFORM_CAPS = {
+  android: [
+    ["Video Quests", "Native"],
+    ["Game Heartbeats", "Electron UA + Super Props"],
+    ["Activities", "OAuth + discordsays"],
+    ["UI Mode", "Mobile Sheet"],
+  ],
+  ios: [
+    ["Video Quests", "Native"],
+    ["Game Heartbeats", "Electron UA + Exe Spoof"],
+    ["Activities", "OAuth + discordsays"],
+    ["UI Mode", "Interactive Sheet Fallback"],
+  ],
+  linux: [
+    ["Video Quests", "Native"],
+    ["Game Heartbeats", "Native + Spoof"],
+    ["Activities", "OAuth + discordsays"],
+    ["UI Mode", "Full Page + Panel"],
+  ],
+};
+
 // Theme switcher matching sunbird.tools
 const rootEl = document.documentElement;
-const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 $("theme").onclick = () => {
-  const isDark = (rootEl.dataset.theme ?? (darkMedia.matches ? "dark" : "light")) === "dark";
-  rootEl.dataset.theme = isDark ? "light" : "dark";
+  const isDark = (rootEl.dataset.theme || "dark") === "dark";
+  const next = isDark ? "light" : "dark";
+  rootEl.dataset.theme = next;
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute("content", next === "light" ? "#f2f2f0" : "#08080a");
   try {
-    localStorage.setItem("theme", rootEl.dataset.theme);
+    localStorage.setItem("theme", next);
   } catch {}
 };
 
@@ -58,8 +81,10 @@ async function req(url, method = "GET", body) {
   return res.json();
 }
 
+let isStaticMode = false;
+
 function setInteractiveControlsEnabled(enabled) {
-  for (const el of document.querySelectorAll("#btn-fetch, #btn-reset, #btn-test, button[data-adv], button[data-cmd], .tablist button.tab, #s-platform, #s-unlocked, #s-autoComplete, #s-autoEnroll, #s-claim, #s-activity, #s-play, #s-videoPace")) {
+  for (const el of document.querySelectorAll("#btn-fetch, #btn-reset, #btn-test, button[data-adv], button[data-cmd], #s-platform, #s-unlocked, #s-autoComplete, #s-autoEnroll, #s-claim, #s-activity, #s-play, #s-videoPace")) {
     el.disabled = !enabled;
   }
 }
@@ -71,6 +96,23 @@ function syncPlatformTabs(platform) {
     tab.setAttribute("aria-selected", tab.dataset.platform === normalized ? "true" : "false");
   });
   $("s-platform").value = normalized;
+
+  const list = $("arch-list");
+  if (list) {
+    list.innerHTML = "";
+    for (const [name, status] of PLATFORM_CAPS[normalized] || []) {
+      const li = document.createElement("li");
+      li.className = "arch ready";
+      const s1 = document.createElement("span");
+      s1.className = "arch-name";
+      s1.textContent = name;
+      const s2 = document.createElement("span");
+      s2.className = "arch-status";
+      s2.textContent = status;
+      li.append(s1, s2);
+      list.appendChild(li);
+    }
+  }
 }
 
 function render(state) {
@@ -156,6 +198,7 @@ async function boot() {
   if (laMeta) $("meta-la").textContent = `v${laMeta.version}`;
 
   if (info.static) {
+    isStaticMode = true;
     setInteractiveControlsEnabled(false);
     $("logs-out").textContent = "Static host mode (GitHub Pages). Auto-loaders, downloads, and external.json are active; run `npm start` locally for the interactive Node sandbox and test suite.";
     return;
@@ -164,13 +207,20 @@ async function boot() {
   try {
     render(await req("./api/sandbox/state"));
   } catch {
+    isStaticMode = true;
     setInteractiveControlsEnabled(false);
     $("logs-out").textContent = "Sandbox API unavailable.";
   }
 }
 
 document.querySelectorAll(".tablist .tab[data-platform]").forEach(tab => {
-  tab.onclick = async () => render(await req("./api/sandbox/reset", "POST", { platform: tab.dataset.platform }));
+  tab.onclick = async () => {
+    const plat = tab.dataset.platform;
+    syncPlatformTabs(plat);
+    if (!isStaticMode) {
+      render(await req("./api/sandbox/reset", "POST", { platform: plat }));
+    }
+  };
 });
 
 $("btn-fetch").onclick = async () => render(await req("./api/sandbox/fetch", "POST"));

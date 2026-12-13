@@ -1,0 +1,269 @@
+// @description Live website auto-loader for Questify Completer (install once; always loads latest script from website/GitHub with offline cache)
+// @version 1.0.0
+// @author screwgaze
+// @permissions discord http
+// @enabled true
+
+"use strict";
+
+const LOADER_VERSION = "1.0.0";
+const PLUGIN_NAME = "questify-completer.js";
+const TAG = "[questify-autoload]";
+const CACHE_KEY = "autoload:questify:cache";
+const URL_KEY = "autoload:questify:url";
+
+const DEFAULT_URLS = [
+  "https://ais-pre-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-completer.js",
+  "https://ais-dev-e6tjt6d3is5egjyj2nx6m3-421276747280.asia-east1.run.app/questify-completer.js",
+  "https://github.com/screwgaze/sunbird-questify-completer/releases/latest/download/questify-completer.js",
+  "https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/questify-completer.js",
+];
+
+let customUrl = "";
+try {
+  customUrl = String(phoenix.storage.get(URL_KEY) || "").trim();
+} catch {}
+
+let loaderUnloaded = false;
+let currentVersion = "loading…";
+let currentSource = "";
+let lastError = "";
+let remoteCleanups = [];
+let lastRemoteSchema = null;
+
+function readCache() {
+  try {
+    const v = phoenix.storage.get(CACHE_KEY);
+    return v && typeof v.code === "string" && v.code.length > 100 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(code, source, version) {
+  try {
+    phoenix.storage.set(CACHE_KEY, { code, source, version, savedAt: Date.now() });
+  } catch {}
+}
+
+function extractVersion(code) {
+  return /^\/\/\s*@version\s+([^\s]+)/m.exec(String(code || ""))?.[1]?.trim() || "unknown";
+}
+
+function looksLikePlugin(code) {
+  if (typeof code !== "string" || code.length < 200) return false;
+  const trimmed = code.trimStart();
+  if (trimmed.startsWith("<")) return false;
+  return /phoenix\./.test(code) && /@version\s+\d+\.\d+\.\d+/.test(code);
+}
+
+function teardownRemote() {
+  while (remoteCleanups.length) {
+    const fn = remoteCleanups.pop();
+    try {
+      if (typeof fn === "function") fn();
+    } catch {}
+  }
+}
+
+function defineMergedSettings(remoteSchema) {
+  if (remoteSchema) lastRemoteSchema = remoteSchema;
+  const base = lastRemoteSchema || {};
+  const statusDesc = lastError && !currentSource
+    ? `Auto-load failed (${lastError}). Check Source URL or tap Reload below.`
+    : currentSource
+      ? `Running ${PLUGIN_NAME} v${currentVersion} from ${currentSource}${lastError ? ` (latest check failed: ${lastError})` : ""}.`
+      : `Loading latest ${PLUGIN_NAME} from website…`;
+
+  return phoenix.settings.define({
+    ...base,
+    _autoloadStatus: {
+      type: "notice",
+      title: `Live Auto-Loader (v${LOADER_VERSION})`,
+      description: statusDesc,
+    },
+    _autoloadUrl: {
+      type: "text",
+      title: "Auto-load script URL",
+      description: "Optional custom https:// URL for questify-completer.js (blank = default website + GitHub fallback).",
+      default: customUrl,
+      onChange(v) {
+        customUrl = String(v || "").trim();
+        try { phoenix.storage.set(URL_KEY, customUrl); } catch {}
+      },
+    },
+    _autoloadReload: {
+      type: "button",
+      title: "Reload latest from website",
+      description: "Fetch and hot-reload questify-completer.js now without re-uploading any plugin.",
+      onPress() {
+        void loadFromNetwork({ forceReload: true, notify: true });
+      },
+    },
+  });
+}
+
+function createScopedPhoenix() {
+  const track = fn => {
+    if (typeof fn === "function") remoteCleanups.push(fn);
+    return fn;
+  };
+  const wrapUiAdd = name => {
+    const orig = phoenix.ui?.[name];
+    if (typeof orig !== "function") return undefined;
+    return opts => {
+      const handle = orig.call(phoenix.ui, opts);
+      return track(handle);
+    };
+  };
+
+  const scoped = {
+    ...phoenix,
+    settings: {
+      define(schema) {
+        return defineMergedSettings(schema);
+      },
+    },
+    commands: phoenix.commands
+      ? {
+          ...phoenix.commands,
+          register(def) {
+            return track(phoenix.commands.register(def));
+          },
+        }
+      : undefined,
+    discord: phoenix.discord
+      ? {
+          ...phoenix.discord,
+          onResponse(filter, handler) {
+            return track(phoenix.discord.onResponse(filter, handler));
+          },
+        }
+      : undefined,
+    ui: phoenix.ui
+      ? {
+          ...phoenix.ui,
+          addHeaderButton: wrapUiAdd("addHeaderButton"),
+          addAccountButton: wrapUiAdd("addAccountButton"),
+          addServerListButton: wrapUiAdd("addServerListButton"),
+          addUserPanel: wrapUiAdd("addUserPanel"),
+          addProfileTab: wrapUiAdd("addProfileTab"),
+          addProfileSection: wrapUiAdd("addProfileSection"),
+          addMenuAction: wrapUiAdd("addMenuAction"),
+          addMessageAction: wrapUiAdd("addMessageAction"),
+        }
+      : undefined,
+    onUnload(fn) {
+      if (typeof fn === "function") remoteCleanups.push(fn);
+    },
+    onAccountSwitch: typeof phoenix.onAccountSwitch === "function"
+      ? fn => {
+          let active = true;
+          remoteCleanups.push(() => { active = false; });
+          return phoenix.onAccountSwitch((...args) => {
+            if (active && !loaderUnloaded) return fn(...args);
+          });
+        }
+      : undefined,
+  };
+  return scoped;
+}
+
+function executeRemote(code, source) {
+  if (loaderUnloaded) return false;
+  teardownRemote();
+  const ver = extractVersion(code);
+  currentVersion = ver;
+  currentSource = source;
+  lastError = "";
+  const runner = new Function("phoenix", code);
+  runner(createScopedPhoenix());
+  phoenix.log.info(TAG, `loaded ${PLUGIN_NAME} v${ver} from ${source}`);
+  return true;
+}
+
+async function fetchLatestCode() {
+  const candidates = [
+    ...(customUrl && /^https?:\/\//i.test(customUrl) ? [customUrl] : []),
+    ...DEFAULT_URLS,
+  ];
+  let errMsg = "fetch failed";
+  for (const base of [...new Set(candidates)]) {
+    const sep = base.includes("?") ? "&" : "?";
+    const bustUrl = `${base}${sep}_t=${Date.now()}`;
+    try {
+      const res = await phoenix.fetch(bustUrl, { method: "GET" });
+      if (!res?.ok) {
+        errMsg = `HTTP ${res?.status ?? "?"} from ${base}`;
+        continue;
+      }
+      const text = typeof res.text === "function" ? await res.text() : "";
+      if (!looksLikePlugin(text)) {
+        errMsg = `invalid plugin response from ${base}`;
+        continue;
+      }
+      return { code: text, source: base, version: extractVersion(text) };
+    } catch (err) {
+      errMsg = err?.message || String(err);
+    }
+  }
+  throw new Error(errMsg);
+}
+
+async function loadFromNetwork({ forceReload = false, notify = false } = {}) {
+  if (loaderUnloaded) return false;
+  const cached = readCache();
+  try {
+    const latest = await fetchLatestCode();
+    if (loaderUnloaded) return false;
+    const changed = !cached || cached.code !== latest.code || !currentSource;
+    writeCache(latest.code, latest.source, latest.version);
+    if (forceReload || changed) {
+      executeRemote(latest.code, latest.source);
+      if (notify) {
+        try { phoenix.ui?.toast?.(`Loaded ${PLUGIN_NAME} v${latest.version}`); } catch {}
+      }
+    } else {
+      currentSource = latest.source;
+      currentVersion = latest.version;
+      lastError = "";
+      defineMergedSettings(null);
+      if (notify) {
+        try { phoenix.ui?.toast?.(`${PLUGIN_NAME} v${latest.version} is already up to date`); } catch {}
+      }
+    }
+    return true;
+  } catch (err) {
+    lastError = err?.message || String(err);
+    phoenix.log.warn(TAG, `fetch failed: ${lastError}`);
+    defineMergedSettings(null);
+    if (notify) {
+      try { phoenix.ui?.toast?.(`Auto-load failed: ${lastError}`); } catch {}
+    }
+    return false;
+  }
+}
+
+phoenix.onUnload(() => {
+  loaderUnloaded = true;
+  teardownRemote();
+});
+
+defineMergedSettings({
+  _loadingNotice: {
+    type: "notice",
+    title: "Questify Auto-Loader",
+    description: "Downloading latest questify-completer.js from your website…",
+  },
+});
+
+const cached = readCache();
+if (cached && looksLikePlugin(cached.code)) {
+  try {
+    executeRemote(cached.code, `${cached.source} (cached)`);
+  } catch (err) {
+    phoenix.log.warn(TAG, `cached boot failed: ${err?.message || err}`);
+  }
+}
+
+void loadFromNetwork({ forceReload: !cached, notify: false });

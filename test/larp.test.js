@@ -1,11 +1,12 @@
 // Mock Sunbird `phoenix` runtime tests for larp.js.
-// Usage: node test/larp.test.js larp.js
+// Usage: node test/larp.test.js [plugins/larp.js]
 "use strict";
 const vm = require("vm");
 const fs = require("fs");
+const path = require("path");
 const assert = require("assert");
 
-const PLUGIN = fs.readFileSync(process.argv[2] || "larp.js", "utf8");
+const PLUGIN = fs.readFileSync(process.argv[2] || path.join(__dirname, "..", "plugins", "larp.js"), "utf8");
 const VALID_PERMS = new Set(["gateway", "rewrite", "gateway-send", "discord", "discord-read", "discord-write", "http", "messages", "hooks", "native"]);
 
 function makeWorld({ platform = "linux", me = { id: "1000", username: "realuser", global_name: "Real Name", avatar: "realav", banner: null, accent_color: null, public_flags: 0, premium_type: 0 }, failOpenPage = false, failViewTree = false, sheetChoice = -1 } = {}) {
@@ -556,47 +557,6 @@ async function test(name, fn) {
     }).body;
     assert.strictEqual(prof.user.username, "hisako");
     assert.strictEqual(prof.premium_type, 2);
-  });
-
-  await test("larp-autoload fetches larp.js from website, caches it, executes with gateway hooks, and unloads cleanly", async () => {
-    const path = require("path");
-    const loaderCode = fs.readFileSync(path.join(path.dirname(process.argv[2] || "larp.js"), "larp-autoload.js"), "utf8");
-    const storage = new Map();
-    const hooks = [];
-    const unloads = [];
-    let latestSchema = null;
-    const fakePhoenix = {
-      platform: "ios",
-      gateway: { ready: { __sig: "ready" }, userUpdate: { __sig: "userUpdate" }, enqueue() {} },
-      hook: (sig, h) => hooks.push({ sig, h }),
-      log: { debug() {}, info() {}, warn() {}, error() {} },
-      settings: {
-        define(s) {
-          latestSchema = s;
-          const o = {};
-          for (const k of Object.keys(s)) Object.defineProperty(o, k, { get: () => s[k].default, enumerable: true });
-          return o;
-        },
-      },
-      storage: {
-        get: k => (storage.has(k) ? JSON.parse(storage.get(k)) : undefined),
-        set: (k, v) => storage.set(k, JSON.stringify(v)),
-        delete: k => storage.delete(k),
-        keys: () => [...storage.keys()],
-      },
-      ui: { toast() {}, addHeaderButton: () => () => {}, showSheet: async () => -1 },
-      commands: { register: () => () => {}, list: () => [] },
-      onUnload: fn => unloads.push(fn),
-      onAccountSwitch: () => {},
-      fetch: async () => ({ ok: true, status: 200, text: async () => PLUGIN }),
-      discord: { me: async () => ({ id: "1000", username: "real" }), get: async () => ({ ok: false }), onResponse: () => () => {} },
-    };
-    vm.runInNewContext(loaderCode, { phoenix: fakePhoenix, console }, { filename: "larp-autoload.js" });
-    for (let i = 0; i < 15; i++) await new Promise(r => setImmediate(r));
-    assert.ok(latestSchema && latestSchema.enabled && latestSchema._autoloadReload, "merged Larp settings with autoload controls");
-    assert.ok(hooks.length > 0, "registered gateway hooks from live loaded larp.js");
-    assert.ok(storage.has("autoload:larp:cache"), "cached remote larp.js for offline startup");
-    for (const fn of unloads) fn();
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

@@ -1,17 +1,34 @@
-name: Tests
+name: CI
 
 on:
   push:
+    branches-ignore:
+      - 'gh-pages'
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  verify:
+    name: Lint, Build & Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node --check questify-completer.js && node --check larp.js
-      - run: node test/harness.js questify-completer.js
-      - run: node test/larp.test.js larp.js
+
+      - name: Check syntax across all scripts
+        run: npm run lint
+
+      - name: Build dist/external.json index
+        run: npm run build
+
+      - name: Run unit, integration, and server verification tests
+        run: npm test

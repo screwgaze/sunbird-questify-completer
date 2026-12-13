@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sunbird Plugin Suite — Questify Completer &amp; Larp</title>
+  <meta name="description" content="Sunbird plugin suite featuring Questify Completer (mobile &amp; desktop quest automation) and Larp profile customizer, plus live zero-reupload auto-loaders." />
+  <meta property="og:title" content="Sunbird Plugin Suite — Questify Completer &amp; Larp" />
+  <meta property="og:description" content="Complete Discord quests on mobile &amp; desktop, customize your profile client-side with Larp, or install live website auto-loaders once in Sunbird." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Sunbird Plugin Suite — Questify Completer &amp; Larp <span id="ver" class="pill"></span></h1>
+      <div class="sub" id="desc"></div>
+    </div>
+    <div class="links">
+      <a href="/questify-completer.js" target="_blank">questify-completer.js</a>
+      <a href="/larp.js" target="_blank">larp.js</a>
+      <a href="/questify-autoload.js" target="_blank">questify-autoload.js</a>
+      <a href="/larp-autoload.js" target="_blank">larp-autoload.js</a>
+      <a href="/external.json" target="_blank">external.json</a>
+      <a href="https://github.com/screwgaze/sunbird-questify-completer" target="_blank" rel="noopener">GitHub</a>
+      <button id="btn-test" class="primary">Run All Tests</button>
+    </div>
+  </header>
+
+  <main>
+    <div>
+      <div class="card">
+        <h2>Zero-Reupload Auto-Load</h2>
+        <div class="sub" style="margin-bottom:10px">Install once in Sunbird — scripts load live from this website automatically on every launch (with GitHub Releases CDN fallback).</div>
+        <div class="row"><span>Questify Auto-Loader</span><button class="copy-btn" data-copy-path="/questify-autoload.js">Copy URL</button></div>
+        <div class="row"><span>Larp Auto-Loader</span><button class="copy-btn" data-copy-path="/larp-autoload.js">Copy URL</button></div>
+        <div class="row"><span>Sunbird Plugin Repo</span><button class="copy-btn" data-copy-path="/external.json">Copy Repo URL</button></div>
+        <div class="row"><span>GitHub Releases Repo</span><a href="https://github.com/screwgaze/sunbird-questify-completer/releases/latest" target="_blank" rel="noopener" class="ext-link">releases/latest</a></div>
+      </div>
+
+      <div class="card">
+        <h2>Plugin Suite &amp; Sandbox Info</h2>
+        <div class="warn">Mock Sunbird sandbox below runs the real <code>plugins/questify-completer.js</code> against an in-memory Discord quest server.</div>
+        <div class="row"><span>Questify Completer</span><code id="ver-q">—</code></div>
+        <div class="row"><span>Larp</span><code id="ver-l">—</code></div>
+        <div class="row"><span>Questify Auto-Loader</span><code id="ver-qa">—</code></div>
+        <div class="row"><span>Larp Auto-Loader</span><code id="ver-la">—</code></div>
+        <div class="row"><span>Permissions</span><code id="perms"></code></div>
+        <div class="row"><span>SHA-256</span><code id="sha" class="hash"></code></div>
+        <div class="row"><span>Header Button</span><span id="hdr-btn" class="pill">—</span></div>
+        <div class="row"><span>Clock</span><code id="sim-now">—</code></div>
+      </div>
+
+      <div class="card">
+        <h2>Settings</h2>
+        <label class="row">
+          <span>Platform</span>
+          <select id="s-platform">
+            <option value="android">Android (Mobile)</option>
+            <option value="ios">iOS (Mobile)</option>
+            <option value="linux">Linux (Desktop)</option>
+          </select>
+        </label>
+        <label class="row"><span>I understand the risk</span><input type="checkbox" id="s-unlocked" /></label>
+        <label class="row"><span>Auto-complete</span><input type="checkbox" id="s-autoComplete" /></label>
+        <label class="row"><span>Auto-accept quests</span><input type="checkbox" id="s-autoEnroll" /></label>
+        <label class="row"><span>Claim automatically</span><input type="checkbox" id="s-claim" /></label>
+        <label class="row"><span>Enable Activities</span><input type="checkbox" id="s-activity" /></label>
+        <label class="row"><span>Enable Games</span><input type="checkbox" id="s-play" /></label>
+        <label class="row">
+          <span>Video pace</span>
+          <select id="s-videoPace">
+            <option value="real">Real-time</option>
+            <option value="catchup">Catch up</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="card" id="now-playing-card" style="display:none">
+        <h2>Now Playing</h2>
+        <div id="np-title" style="font-weight:600"></div>
+        <div id="np-sub" class="sub"></div>
+        <div class="bar"><div id="np-fill" style="width:0%"></div></div>
+        <div class="row meta-row"><span id="np-start"></span><span id="np-end"></span></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <h2>Sandbox Controls &amp; Quests Board</h2>
+        <div class="controls">
+          <button id="btn-fetch" class="primary">Fetch /quests/@me</button>
+          <button data-adv="15000">+15s</button>
+          <button data-adv="60000">+60s</button>
+          <button data-adv="300000">+5m</button>
+          <button data-cmd="status">/quests status</button>
+          <button data-cmd="run">/quests run</button>
+          <button data-cmd="stop">/quests stop</button>
+          <button data-cmd="claim">/quests claim</button>
+          <button id="btn-reset" class="danger">Reset Sandbox</button>
+        </div>
+        <div id="board"></div>
+        <pre id="cmd-out" style="display:none"></pre>
+      </div>
+
+      <div class="card">
+        <h2>Test Harness Output</h2>
+        <div class="sub" id="test-summary">Click "Run All Tests" to execute the full Questify, Larp, and Auto-Loader test suites.</div>
+        <pre id="test-out" style="display:none"></pre>
+      </div>
+
+      <div class="card">
+        <h2>Sandbox Requests &amp; Logs</h2>
+        <pre id="logs-out"></pre>
+      </div>
+    </div>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

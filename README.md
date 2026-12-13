@@ -11,10 +11,10 @@ Two [Sunbird](https://sunbird.tools/) plugins for **desktop and mobile (iOS & An
 
 | Plugin | File | What it does |
 |---|---|---|
-| **Questify Completer** | `questify-completer.js` | Auto-completes Discord Video, PC/Console Game, and Activity quests with a Quests board, mobile sheet UI, inline Settings controls, Orb totals, ETAs, and `/quests`. |
-| **Larp** | `larp.js` | Client-side Discord profile customizer & importer (username, display name, bio, pronouns, avatar, banner, theme colors, Nitro/Boost tenure, official/custom badges, decorations, effects, connections, presets, and `/larp`). |
-| **Questify Auto-Loader** | `questify-autoload.js` | Install once — automatically loads the latest `questify-completer.js` from the website (with GitHub + offline cache fallback) on every launch. |
-| **Larp Auto-Loader** | `larp-autoload.js` | Install once — automatically loads the latest `larp.js` from the website (with GitHub + offline cache fallback) on every launch. |
+| **Questify Completer** | `plugins/questify-completer.js` | Auto-completes Discord Video, PC/Console Game, and Activity quests with a Quests board, mobile sheet UI, inline Settings controls, Orb totals, ETAs, and `/quests`. |
+| **Larp** | `plugins/larp.js` | Client-side Discord profile customizer & importer (username, display name, bio, pronouns, avatar, banner, theme colors, Nitro/Boost tenure, official/custom badges, decorations, effects, connections, presets, and `/larp`). |
+| **Questify Auto-Loader** | `plugins/autoloaders/questify-autoload.js` | Install once — automatically loads the latest `questify-completer.js` from the website (with GitHub + offline cache fallback) on every launch. |
+| **Larp Auto-Loader** | `plugins/autoloaders/larp-autoload.js` | Install once — automatically loads the latest `larp.js` from the website (with GitHub + offline cache fallback) on every launch. |
 
 ---
 
@@ -57,8 +57,8 @@ Sunbird reads `external.json`, verifies each plugin's SHA-256, and lets you inst
 
 Install directly from GitHub (`main` branch) or the website:
 
-- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/questify-completer.js`
-- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/larp.js`
+- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/questify-completer.js`
+- `https://raw.githubusercontent.com/screwgaze/sunbird-questify-completer/main/plugins/larp.js`
 
 Or download from [releases](https://github.com/screwgaze/sunbird-questify-completer/releases/latest) and install from a local file in **Settings → Sunbird**.
 
@@ -113,21 +113,35 @@ Client-side profile preview customizer and profile importer inspired by Illegalc
 
 ---
 
+## Repository Structure
+
+```text
+├── plugins/                     # Standalone Sunbird plugins
+│   ├── questify-completer.js
+│   ├── larp.js
+│   └── autoloaders/             # Live website/release auto-loaders
+│       ├── questify-autoload.js
+│       └── larp-autoload.js
+├── server/                      # Modular Node.js HTTP server & Mock Sunbird sandbox
+│   ├── config.js
+│   ├── metadata.js
+│   ├── sandbox.js
+│   └── index.js
+├── web/                         # Web dashboard HTML, CSS & client script
+├── test/                        # Plugin & auto-loader test suites
+└── tools/                       # Index builder & repository/HTTP route verifier
+```
+
 ## Local Dashboard, Tests & Releasing
 
 ```bash
-npm run build   # writes dist/external.json with SHA-256 hashes for all 4 plugins
-npm run lint    # syntax-checks all plugins, autoloaders, tests, and server
-npm test        # runs both test/harness.js and test/larp.test.js
-npm start       # runs the dashboard, mock Sunbird quest sandbox & plugin CDN on port 3000
+npm run build   # builds dist/external.json + flat plugin assets in dist/
+npm run lint    # syntax-checks all plugins, autoloaders, server, web, tests, and tools
+npm test        # runs Questify, Larp, Auto-Loader, and live HTTP route verification suites
+npm start       # runs the modular dashboard, mock Sunbird sandbox & plugin CDN on port 3000
 ```
 
-When publishing a new release on GitHub:
-
-```bash
-npm run build
-gh release create vX.Y.Z questify-completer.js larp.js questify-autoload.js larp-autoload.js dist/external.json --title "vX.Y.Z"
-```
+Every push to `main` or `v*` tag automatically runs CI verification and publishes a fresh GitHub Release via `.github/workflows/release.yml`.
 
 ---
 
